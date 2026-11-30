@@ -18,9 +18,9 @@ const allowedRoles = required('DISCORD_ALLOWED_ROLE_IDS').split(',').map((role) 
 if (![clientId, guildId, ...allowedRoles].every((id) => /^\d+$/.test(id))) {
   throw new Error('Discord IDs must contain digits only')
 }
-const sessionSeconds = Number(process.env.SESSION_TTL_SECONDS ?? 1800)
-if (!Number.isInteger(sessionSeconds) || sessionSeconds < 1 || sessionSeconds > 3600) {
-  throw new Error('SESSION_TTL_SECONDS must be an integer from 1 to 3600')
+const sessionSeconds = Number(process.env.SESSION_TTL_SECONDS ?? 43200)
+if (!Number.isInteger(sessionSeconds) || sessionSeconds < 1 || sessionSeconds > 43200) {
+  throw new Error('SESSION_TTL_SECONDS must be an integer from 1 to 43200')
 }
 const port = Number(process.env.PORT ?? 3000)
 if (!Number.isInteger(port) || port < 1 || port > 65535) {

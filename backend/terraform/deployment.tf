@@ -16,7 +16,14 @@ variable "backend_secret" {
   description = "Existing Secret with DATABASE_URL and DISCORD_CLIENT_SECRET."
 }
 
+variable "plugin_presets_pvc" {
+  type        = string
+  default     = null
+  description = "Existing PVC in the panel namespace containing plugin preset JARs."
+}
+
 locals {
+  plugin_presets_path = "/app/plugin-presets"
   backend_processes = var.backend_image == null ? {} : {
     api    = "api"
     worker = "worker"
@@ -50,25 +57,37 @@ resource "kubernetes_manifest" "backend" {
               { configMapRef = { name = var.backend_config_map } },
               { secretRef = { name = var.backend_secret } },
             ]
-            env = [
+            env = concat([
               { name = "PROCESS_MODE", value = each.key },
               { name = "CATALOG_FILE", value = "/catalog/catalog.json" },
               { name = "PORT", value = "3000" },
-            ]
+            ], each.key == "api" && var.plugin_presets_pvc != null ? [
+              { name = "PLUGIN_PRESET_DIRECTORY", value = local.plugin_presets_path },
+            ] : [])
             ports = each.key == "api" ? [{ name = "http", containerPort = 3000 }] : []
-            volumeMounts = [{
+            volumeMounts = concat([{
               name      = "catalog"
               mountPath = "/catalog"
               readOnly  = true
-            }]
+            }], each.key == "api" && var.plugin_presets_pvc != null ? [{
+              name      = "plugin-presets"
+              mountPath = local.plugin_presets_path
+              readOnly  = true
+            }] : [])
           }]
-          volumes = [{
+          volumes = concat([{
             name = "catalog"
             configMap = {
               name  = var.backend_config_map
               items = [{ key = "catalog.json", path = "catalog.json" }]
             }
-          }]
+          }], each.key == "api" && var.plugin_presets_pvc != null ? [{
+            name = "plugin-presets"
+            persistentVolumeClaim = {
+              claimName = var.plugin_presets_pvc
+              readOnly  = true
+            }
+          }] : [])
         }
       }
     }

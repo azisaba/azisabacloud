@@ -5,7 +5,7 @@ import {
   Link,
   useBlocker,
 } from '@tanstack/react-router'
-import { ApiError, api, errorMessage, request } from '#/lib/api'
+import { ApiError, api, errorMessage, request, uploadFile } from '#/lib/api'
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -22,6 +22,11 @@ import {
   DropdownMenuTrigger,
 } from '#/components/ui/dropdown-menu'
 import { Input } from '#/components/ui/input'
+import {
+  Progress,
+  ProgressLabel,
+  ProgressValue,
+} from '#/components/ui/progress'
 import { Folder, File, Ellipsis } from 'lucide-react'
 
 type Entry = { name: string; type: 'directory' | 'file'; size: number }
@@ -96,6 +101,11 @@ function Files({
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<{
+    name: string
+    percent: number
+    saving: boolean
+  }>()
   const [newFolder, setNewFolder] = useState<string | null>(null)
   const [editor, setEditor] = useState<Editor>()
   const [confirm, setConfirm] = useState<Confirm>()
@@ -319,7 +329,23 @@ function Files({
       return
     }
     const run = async () => {
-      await api<void>(url(relative(file.name)), { method: 'PUT', body: file })
+      setUploadProgress({ name: file.name, percent: 0, saving: false })
+      try {
+        await uploadFile(
+          url(relative(file.name)),
+          file,
+          (bytesSent) => {
+            const percent = file.size
+              ? Math.min(100, Math.floor((bytesSent / file.size) * 100))
+              : 0
+            setUploadProgress({ name: file.name, percent, saving: false })
+          },
+          () =>
+            setUploadProgress({ name: file.name, percent: 100, saving: true }),
+        )
+      } finally {
+        setUploadProgress(undefined)
+      }
       setMessage('アップロードしました。')
       refresh()
     }
@@ -498,6 +524,19 @@ function Files({
           />
         </div>
       </div>
+      {uploadProgress && (
+        <div className="space-y-1">
+          <Progress value={uploadProgress.percent}>
+            <ProgressLabel className="min-w-0 break-all">
+              {uploadProgress.name}
+            </ProgressLabel>
+            <ProgressValue />
+          </Progress>
+          <p role="status" className="text-sm text-muted-foreground">
+            {uploadProgress.saving ? 'サーバーに保存中…' : '送信中…'}
+          </p>
+        </div>
+      )}
       {newFolder !== null && (
         <form
           className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
@@ -697,7 +736,7 @@ function Files({
           </div>
         </section>
       )}
-      {busy && <p role="status">処理中…</p>}
+      {busy && !uploadProgress && <p role="status">処理中…</p>}
       {message && <p role="status">{message}</p>}
       {failure && (
         <p role="alert" className="text-sm text-destructive">

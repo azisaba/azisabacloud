@@ -53,9 +53,12 @@ function pending(entry: Entry) {
   return entry.state === 'pending' || entry.state === 'running'
 }
 
-function restore(key: string): Array<Entry> {
+function restore(
+  key: string,
+  storage: 'localStorage' | 'sessionStorage' = 'localStorage',
+): Array<Entry> {
   try {
-    const value = JSON.parse(sessionStorage.getItem(key) ?? '[]')
+    const value = JSON.parse(window[storage].getItem(key) ?? '[]')
     return Array.isArray(value) ? value : []
   } catch {
     return []
@@ -71,16 +74,30 @@ export function OperationProvider({
 }) {
   const key = `azisabacloud:operations:${userId}`
   const router = useRouter()
-  const [entries, setEntries] = useState(() => restore(key))
+  const [entries, setEntries] = useState(() => {
+    const saved = restore(key)
+    const ids = new Set(saved.map((entry) => entry.id))
+    return [
+      ...saved,
+      ...restore(key, 'sessionStorage').filter((entry) => !ids.has(entry.id)),
+    ]
+  })
   const [toasts, setToasts] = useState<Array<Entry>>([])
   const latest = useRef(entries)
   const kick = useRef<() => void>(() => {})
 
-  function commit(next: Array<Entry>) {
+  function commit(entry: Entry) {
+    const combined = new Map(latest.current.map((item) => [item.id, item]))
+    for (const item of restore(key)) combined.set(item.id, item)
+    const saved = combined.get(entry.id)
+    if (!saved || pending(saved)) combined.set(entry.id, entry)
     let finished = 0
-    latest.current = next.filter((entry) => pending(entry) || ++finished <= 20)
+    latest.current = [...combined.values()]
+      .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+      .filter((item) => pending(item) || ++finished <= 20)
     try {
-      sessionStorage.setItem(key, JSON.stringify(latest.current))
+      localStorage.setItem(key, JSON.stringify(latest.current))
+      sessionStorage.removeItem(key)
     } catch {
       // Progress is still available in the current page.
     }
@@ -88,6 +105,16 @@ export function OperationProvider({
   }
 
   useEffect(() => {
+    // Preserve notifications from before local storage was introduced.
+    try {
+      if (sessionStorage.getItem(key) !== null) {
+        localStorage.setItem(key, JSON.stringify(latest.current))
+        sessionStorage.removeItem(key)
+      }
+    } catch {
+      // Storage may be unavailable in a restricted browser context.
+    }
+
     const controller = new AbortController()
     const fetching = new Set<string>()
 
@@ -113,9 +140,7 @@ export function OperationProvider({
         }
         const showToast = !pending(next) && !entry.toastShown
         if (showToast) next.toastShown = true
-        commit(
-          latest.current.map((item) => (item.id === entry.id ? next : item)),
-        )
+        commit(next)
         if (!pending(next)) {
           if (showToast) setToasts((items) => [...items, next])
           const path = router.state.location.pathname.split('/')
@@ -141,19 +166,13 @@ export function OperationProvider({
           return
         const terminal =
           error instanceof ApiError && [403, 404].includes(error.status)
-        commit(
-          latest.current.map((item) =>
-            item.id === entry.id && pending(item)
-              ? {
-                  ...item,
-                  state: terminal ? 'unavailable' : item.state,
-                  message: terminal
-                    ? errorMessage(error)
-                    : '進捗を取得できません。再取得しています。',
-                }
-              : item,
-          ),
-        )
+        commit({
+          ...entry,
+          state: terminal ? 'unavailable' : entry.state,
+          message: terminal
+            ? errorMessage(error)
+            : '進捗を取得できません。再取得しています。',
+        })
       } finally {
         fetching.delete(entry.id)
       }
@@ -171,10 +190,11 @@ export function OperationProvider({
 
   function track(operation: Accepted) {
     if (latest.current.some((entry) => entry.id === operation.id)) return
-    commit([
-      { ...operation, state: 'pending', receivedAt: new Date().toISOString() },
-      ...latest.current,
-    ])
+    commit({
+      ...operation,
+      state: 'pending',
+      receivedAt: new Date().toISOString(),
+    })
     kick.current()
   }
 

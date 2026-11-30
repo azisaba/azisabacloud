@@ -24,7 +24,7 @@ pnpm start
 | `DISCORD_CALLBACK_URL` | Discord に登録した公開 HTTPS URL。パスは `/auth/discord/callback` |
 | `DISCORD_GUILD_ID` | ロール確認先の Guild ID |
 | `DISCORD_ALLOWED_ROLE_IDS` | 許可ロール ID のカンマ区切り |
-| `SESSION_TTL_SECONDS` | セッション有効期間。既定値は 1800 秒、上限は 3600 秒 |
+| `SESSION_TTL_SECONDS` | セッション有効期間。既定値と上限は 43200 秒（12 時間）。新規ログイン時に適用 |
 | `CATALOG_FILE` | 管理者が配備する公開用カタログ JSON のパス |
 | `PORT` | HTTP ポート。既定値は 3000 |
 
@@ -177,3 +177,10 @@ kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s
 ```
 
 設定は以降に新規作成される StatefulSet の Pod テンプレートに反映されます。
+
+### プラグインのワンクリック導入
+Terraform で API を管理する場合は、パネルと同じ Namespace に配布用 PVC を用意し、`plugin_presets_pvc` に名前を指定します。API にのみ読み取り専用でマウントされます。
+
+API コンテナに管理者が用意した JAR 専用ディレクトリを読み取り専用でマウントし、その絶対パスを `PLUGIN_PRESET_DIRECTORY` に設定します。例として `/app/plugin-presets` に `Vault.jar`、`LuckPerms.jar`、`ViaVersion.jar` を配置すると、ファイル管理のルートと `plugins` で選べます。ファイル名には半角英数字、ピリオド、アンダースコア、ハイフンを使用できます。各 JAR はファイル転送サイズの上限以内にしてください。
+
+導入には対象サーバーのファイル操作権限が必要です。選択した JAR は `/data/plugins` にコピーされます。同名のファイルがある場合はエラーになります。Minecraft への読み込みは次回起動時です。既存サーバーで使うには、各ファイルサービスも導入アクション対応のイメージに更新してください。

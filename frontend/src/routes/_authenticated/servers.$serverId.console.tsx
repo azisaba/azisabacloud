@@ -76,16 +76,25 @@ function Logs({ server }: { server: Server }) {
     const controller = new AbortController()
     setActive(true)
     setStatus('ログに接続中…')
-    term.reset()
-    term.write('\x1b[?25l')
-    async function connect(logTerminal: Terminal) {
+    const { signal } = controller
+    const maxRetries = 5
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+    async function connect(logTerminal: Terminal, retries: number) {
+      let failure = 'ログ配信が終了しました。'
+      let retryable = true
       try {
         await readLogs(
           server.id,
-          controller.signal,
-          () => setStatus('接続済み'),
+          signal,
+          () => {
+            if (signal.aborted) return
+            // The server sends its recent log history again on every connection.
+            logTerminal.reset()
+            logTerminal.write('\x1b[?25l')
+            setStatus('接続済み')
+          },
           (newLines) => {
-            const { signal } = controller
             if (signal.aborted || !newLines.length) return
             return new Promise<void>((resolve) => {
               const done = () => {
@@ -97,30 +106,47 @@ function Logs({ server }: { server: Server }) {
             })
           },
         )
-        if (controller.signal.aborted) return
-        const user = await currentUser(controller.signal)
-        controller.signal.throwIfAborted()
-        if (!user) notifySessionEnded()
-        setStatus('ログ配信が終了しました。')
       } catch (error) {
-        if (controller.signal.aborted) return
-        if (!(error instanceof ApiError)) {
-          const user = await currentUser(controller.signal).catch(
-            () => undefined,
-          )
-          if (user === null) notifySessionEnded()
-        }
-        setStatus(
+        if (signal.aborted) return
+        failure =
           error instanceof ApiError && error.status === 409
             ? 'ログを取得できる Pod がありません。'
-            : errorMessage(error),
-        )
-      } finally {
-        if (!controller.signal.aborted) setActive(false)
+            : errorMessage(error)
+        if (error instanceof ApiError) {
+          retryable =
+            error.status >= 500 || [408, 409, 429].includes(error.status)
+        }
       }
+
+      if (signal.aborted) return
+      if (retryable) {
+        const user = await currentUser(signal).catch(() => undefined)
+        if (controller.signal.aborted) return
+        if (user === null) {
+          notifySessionEnded()
+          return
+        }
+        if (retries < maxRetries) {
+          const nextRetry = retries + 1
+          setStatus(
+            `ログが切断されました。再接続を試みます（${nextRetry}/${maxRetries}）…`,
+          )
+          retryTimer = setTimeout(() => {
+            if (!signal.aborted) void connect(logTerminal, nextRetry)
+          }, 1000 * nextRetry)
+          return
+        }
+        failure += ' 自動再接続を5回試みました。'
+      }
+      setStatus(failure)
+      setActive(false)
     }
-    void connect(term)
-    return () => controller.abort()
+
+    void connect(term, 0)
+    return () => {
+      controller.abort()
+      clearTimeout(retryTimer)
+    }
   }, [eligible, server.id, attempt])
 
   return (

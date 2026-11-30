@@ -68,29 +68,59 @@ export class ApiError extends Error {
   }
 }
 
+function apiPath(path: string) {
+  return path.startsWith('/auth/') ? path : '/api/v1' + path
+}
+
+function responseError(
+  status: number,
+  data: { code?: string; message?: string } | null,
+  notifyUnauthorized = true,
+) {
+  if (status === 401) {
+    if (notifyUnauthorized) notifySessionEnded()
+    else clearSession()
+  }
+  return new ApiError(
+    status,
+    data?.code ?? '',
+    data?.message ?? `HTTP ${status}`,
+  )
+}
+
+export function uploadFile(
+  path: string,
+  file: File,
+  onProgress: (bytesSent: number) => void,
+  onSent: () => void,
+) {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', apiPath(path))
+    xhr.responseType = 'json'
+    xhr.upload.onprogress = (event) => onProgress(event.loaded)
+    xhr.upload.onload = onSent
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve()
+      else reject(responseError(xhr.status, xhr.response))
+    }
+    xhr.onerror = xhr.onabort = () => reject(new Error('Upload interrupted'))
+    xhr.send(file)
+  })
+}
+
 export async function request(
   path: string,
   init?: RequestInit,
   notifyUnauthorized = true,
 ) {
-  const response = await fetch(
-    path.startsWith('/auth/') ? path : '/api/v1' + path,
-    {
-      ...init,
-      credentials: 'same-origin',
-    },
-  )
+  const response = await fetch(apiPath(path), {
+    ...init,
+    credentials: 'same-origin',
+  })
   if (response.ok) return response
   const data = await response.json().catch(() => null)
-  if (response.status === 401) {
-    if (notifyUnauthorized) notifySessionEnded()
-    else clearSession()
-  }
-  throw new ApiError(
-    response.status,
-    data?.code ?? '',
-    data?.message ?? `HTTP ${response.status}`,
-  )
+  throw responseError(response.status, data, notifyUnauthorized)
 }
 
 export async function api<T>(
