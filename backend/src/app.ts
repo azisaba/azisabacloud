@@ -38,7 +38,10 @@ export function createApp(config: DiscordConfig, db: Database, catalog: Catalog,
     return c.json({ code: 'internal_error', message: 'Internal server error' }, 500)
   })
   app.notFound((c) => c.json({ code: 'not_found', message: 'Route not found' }, 404))
-  app.get('/', serveStatic({ path: './dist/index.html' }))
+  const serveFrontend = serveStatic({ path: './dist/index.html' })
+  app.get('/', serveFrontend)
+  app.get('/servers', serveFrontend)
+  app.get('/servers/*', serveFrontend)
   app.get('/assets/*', serveStatic({ root: './dist' }))
   return app
 }

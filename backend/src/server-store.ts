@@ -26,6 +26,11 @@ export interface ServerConfiguration {
   minecraft: Catalog['minecraftVersions'][number]
   plan: Catalog['plans'][number]
   storageClass: string
+  jvmOpts?: string
+}
+
+export function serverConfiguration(server: Server): ServerConfiguration {
+  return typeof server.configuration === 'string' ? JSON.parse(server.configuration) as ServerConfiguration : server.configuration
 }
 
 export interface Placement {
@@ -161,7 +166,7 @@ export async function idempotent(
   return id
 }
 
-export async function ensureIdle(db: Connection, server: Server, kind: Kind) {
+export async function ensureIdle(db: Connection, server: Server, kind: Kind | 'settings') {
   if (server.desired_state === 'deleting' && kind !== 'delete') throw conflict('Server is being deleted')
   const active = await db.query(
     "SELECT 1 FROM operations WHERE server_id = ? AND state IN ('pending', 'running')", [server.id],

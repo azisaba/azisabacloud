@@ -1,0 +1,151 @@
+{
+  "minecraftVersions": [
+    {
+      "version": "26.3",
+      "imageTag": "java25-jdk",
+      "paperBuild": 271
+    },
+    {
+      "version": "26.2",
+      "imageTag": "java25-jdk",
+      "paperBuild": 135
+    },
+    {
+      "version": "26.1.2",
+      "imageTag": "java25-jdk",
+      "paperBuild": 74
+    },
+    {
+      "version": "1.21.11",
+      "imageTag": "java21-jdk",
+      "paperBuild": 132
+    },
+    {
+      "version": "1.20.6",
+      "imageTag": "java21-jdk",
+      "paperBuild": 151
+    },
+    {
+      "version": "1.19.4",
+      "imageTag": "java17-jdk",
+      "paperBuild": 550
+    },
+    {
+      "version": "1.18.2",
+      "imageTag": "java17-jdk",
+      "paperBuild": 388
+    },
+    {
+      "version": "1.17.1",
+      "imageTag": "java17-jdk",
+      "paperBuild": 411
+    },
+    {
+      "version": "1.16.5",
+      "imageTag": "java11-jdk",
+      "paperBuild": 794
+    },
+    {
+      "version": "1.15.2",
+      "imageTag": "java11-jdk",
+      "paperBuild": 393
+    },
+    {
+      "version": "1.14.4",
+      "imageTag": "java11-jdk",
+      "paperBuild": 245
+    },
+    {
+      "version": "1.13.2",
+      "imageTag": "java11-jdk",
+      "paperBuild": 657
+    },
+    {
+      "version": "1.12.2",
+      "imageTag": "java11-jdk",
+      "paperBuild": 1620
+    }
+  ],
+  "plans": [
+    {
+      "id": "micro",
+      "cpu": "1",
+      "memory": "2Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "small",
+      "cpu": "2",
+      "memory": "2Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "standard-2",
+      "cpu": "2",
+      "memory": "4Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "standard-4",
+      "cpu": "4",
+      "memory": "8Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "standard-8",
+      "cpu": "8",
+      "memory": "16Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "highmem-2",
+      "cpu": "2",
+      "memory": "8Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "highmem-4",
+      "cpu": "4",
+      "memory": "16Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "highcpu-2",
+      "cpu": "2",
+      "memory": "2Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "highcpu-4",
+      "cpu": "4",
+      "memory": "4Gi",
+      "storage": "10Gi"
+    },
+    {
+      "id": "highcpu-8",
+      "cpu": "8",
+      "memory": "8Gi",
+      "storage": "10Gi"
+    }
+  ],
+  "databases": {
+    "mysql": {
+      "defaultImage": "mysql:latest",
+      "allowedRepositories": [
+        "mysql"
+      ]
+    },
+    "mariadb": {
+      "defaultImage": "mariadb:latest",
+      "allowedRepositories": [
+        "mariadb"
+      ]
+    },
+    "redis": {
+      "defaultImage": "redis:latest",
+      "allowedRepositories": [
+        "redis"
+      ]
+    }
+  }
+}

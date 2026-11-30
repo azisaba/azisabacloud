@@ -80,7 +80,7 @@ resource "kubernetes_manifest" "panel_role" {
       { apiGroups = [""], resources = ["pods", "pods/log"], verbs = ["get"] },
       { apiGroups = [""], resources = ["services", "persistentvolumeclaims", "secrets"], verbs = ["get", "create", "delete"] },
       { apiGroups = ["apps"], resources = ["statefulsets", "deployments"], verbs = ["get", "create", "delete"] },
-      { apiGroups = ["apps"], resources = ["statefulsets/scale"], verbs = ["patch"] },
+      { apiGroups = ["apps"], resources = ["statefulsets", "statefulsets/scale"], verbs = ["patch"] },
       { apiGroups = ["networking.k8s.io"], resources = ["networkpolicies"], verbs = ["get", "create", "delete"] },
     ]
   }

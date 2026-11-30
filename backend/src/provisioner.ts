@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Kubernetes, type Resource } from './kubernetes.ts'
-import type { DatabaseSlot, Server, ServerConfiguration } from './server-store.ts'
+import { serverConfiguration, type DatabaseSlot, type Server } from './server-store.ts'
 import { OperationFailure, type Provisioner } from './worker.ts'
 
 const exec = promisify(execFile)
@@ -96,10 +96,10 @@ export class ClusterProvisioner implements Provisioner {
   }
 
   async game(server: Server, running: boolean) {
-    const { namespace, id, resource_name: name, configuration } = server
-    const { minecraft, plan, storageClass } = typeof configuration === 'string'
-      ? JSON.parse(configuration) as ServerConfiguration
-      : configuration
+    const { namespace, id, resource_name: name } = server
+    const { minecraft, plan, storageClass, jvmOpts } = serverConfiguration(server)
+    // Double dollar signs to keep Kubernetes from expanding $(VAR) references.
+    const jvmEnv = jvmOpts ? jvmOpts.replaceAll('$', () => '$$') : undefined
     const files = name + '-files'
     const data = name + '-data'
     await this.policy(server, 'game', [
@@ -162,6 +162,7 @@ export class ClusterProvisioner implements Provisioner {
             env: [env('EULA', 'TRUE'), env('TYPE', 'PAPER'), env('VERSION', minecraft.version),
               env('PAPER_BUILD', String(minecraft.paperBuild)), env('ONLINE_MODE', 'FALSE'),
               ...(minecraft.paperDownloadUrl ? [env('PAPER_DOWNLOAD_URL', minecraft.paperDownloadUrl)] : []),
+              ...(jvmEnv ? [env('JVM_OPTS', jvmEnv)] : []),
               env('ENABLE_RCON', 'TRUE'), env('INIT_MEMORY', '256M'), env('MAX_MEMORY', '75%'),
               env('OVERRIDE_SERVER_PROPERTIES', 'TRUE'), env('SKIP_DOWNLOAD_DEFAULTS', 'TRUE'),
               secretEnv('RCON_PASSWORD', name)],
@@ -177,6 +178,7 @@ export class ClusterProvisioner implements Provisioner {
       const deployment = await this.kube.get(namespace, 'deployments', files)
       return !!deployment && this.kube.verify(deployment, id).status?.readyReplicas === 1
     }, 'File service did not become ready')
+    if (running) await this.kube.updateGameJvmOpts(namespace, name, id, jvmEnv)
     await this.setGameScale(server, running)
   }
 

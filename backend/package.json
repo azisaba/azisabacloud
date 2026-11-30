@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "generate-catalog": "node scripts/generate-catalog.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.9",

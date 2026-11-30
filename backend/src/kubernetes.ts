@@ -131,6 +131,29 @@ export class Kubernetes {
     })
   }
 
+  async updateGameJvmOpts(namespace: string, name: string, owner: string, value: string | undefined) {
+    const statefulSet = await this.get(namespace, 'statefulsets', name)
+    if (!statefulSet) throw new OperationFailure('StatefulSet is missing')
+    this.verify(statefulSet, owner)
+    const template = statefulSet.spec?.template as
+      { spec?: { containers?: { name: string; env?: { name: string; value?: string; valueFrom?: unknown }[] }[] } } | undefined
+    const game = template?.spec?.containers?.find(container => container.name === 'minecraft')
+    if (!game) throw new OperationFailure('Minecraft container is missing')
+    const current = game.env?.find(variable => variable.name === 'JVM_OPTS')
+    if ((!current && value === undefined) || (current && current.value === value && current.valueFrom === undefined)) return
+    if (statefulSet.spec?.replicas !== 0) {
+      throw new OperationFailure('Stop Minecraft before applying the saved JVM arguments')
+    }
+
+    const envPatch = value === undefined
+      ? { name: 'JVM_OPTS', $patch: 'delete' }
+      : { name: 'JVM_OPTS', value, valueFrom: null }
+    await this.json(this.path(namespace, 'statefulsets', name), 'PATCH', 'update JVM options', {
+      metadata: { resourceVersion: statefulSet.metadata.resourceVersion },
+      spec: { template: { spec: { containers: [{ name: 'minecraft', env: [envPatch] }] } } },
+    }, 'application/strategic-merge-patch+json')
+  }
+
   async scale(namespace: string, name: string, owner: string, replicas: number) {
     const existing = await this.get(namespace, 'statefulsets', name)
     if (!existing) throw new OperationFailure('StatefulSet is missing')

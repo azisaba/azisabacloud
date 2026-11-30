@@ -1,66 +1,42 @@
-import { Outlet, createRootRoute } from '@tanstack/react-router'
-
-import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
-import { TanStackDevtools } from '@tanstack/react-devtools'
-
-import '../styles.css'
-import {TooltipProvider} from "#/components/ui/tooltip.tsx";
-import {SidebarInset, SidebarProvider, SidebarTrigger} from "#/components/ui/sidebar.tsx";
-import {AppSidebar} from "#/components/app-sidebar.tsx";
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList, BreadcrumbPage,
-  BreadcrumbSeparator
-} from "#/components/ui/breadcrumb";
+  Outlet,
+  createRootRoute,
+  Link,
+  useRouter,
+} from '@tanstack/react-router'
+import { TooltipProvider } from '#/components/ui/tooltip'
+import { Button } from '#/components/ui/button'
+import { errorMessage } from '#/lib/api'
+import '../styles.css'
 
 export const Route = createRootRoute({
-  component: RootComponent,
+  component: () => (
+    <TooltipProvider>
+      <Outlet />
+    </TooltipProvider>
+  ),
+  pendingComponent: () => (
+    <p role="status" className="p-6">
+      読み込み中…
+    </p>
+  ),
+  notFoundComponent: () => (
+    <main className="space-y-4 p-6">
+      <h1 className="text-xl font-semibold">ページが見つかりません</h1>
+      <Link to="/" className="underline">
+        ホームへ戻る
+      </Link>
+    </main>
+  ),
+  errorComponent: RouteError,
 })
 
-function RootComponent() {
+function RouteError({ error }: { error: unknown }) {
+  const router = useRouter()
   return (
-    <>
-      <TooltipProvider>
-        <SidebarProvider>
-          <AppSidebar />
-          <SidebarInset>
-            <header className="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12">
-              <div className="flex items-center gap-2 px-4">
-                <SidebarTrigger className="-ml-1" />
-                <Breadcrumb>
-                  <BreadcrumbList>
-                    <BreadcrumbItem className="hidden md:block">
-                      <BreadcrumbLink href="#">
-                        Build Your Application
-                      </BreadcrumbLink>
-                    </BreadcrumbItem>
-                    <BreadcrumbSeparator className="hidden md:block" />
-                    <BreadcrumbItem>
-                      <BreadcrumbPage>Data Fetching</BreadcrumbPage>
-                    </BreadcrumbItem>
-                  </BreadcrumbList>
-                </Breadcrumb>
-              </div>
-            </header>
-            <div className="flex flex-1 flex-col gap-4 p-4 pt-0">
-              <Outlet />
-            </div>
-            <TanStackDevtools
-              config={{
-                position: 'bottom-right',
-              }}
-              plugins={[
-                {
-                  name: 'TanStack Router',
-                  render: <TanStackRouterDevtoolsPanel />,
-                },
-              ]}
-            />
-          </SidebarInset>
-        </SidebarProvider>
-      </TooltipProvider>
-    </>
+    <main className="space-y-4 p-6">
+      <p role="alert">{errorMessage(error)}</p>
+      <Button onClick={() => void router.invalidate()}>再試行</Button>
+    </main>
   )
 }

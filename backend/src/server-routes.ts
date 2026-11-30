@@ -6,7 +6,7 @@ import type { AuthEnvironment } from './auth.ts'
 import { ApiError } from './errors.ts'
 import {
   authorize, checkId, enqueue, ensureIdle, idempotent, invalid, optIn, publicServer,
-  publicSlots, slots, transaction, type DatabaseStorage, type Engine, type Operation,
+  publicSlots, serverConfiguration, slots, transaction, type DatabaseStorage, type Engine, type Operation,
   type Placement, type Server, type Slot,
 } from './server-store.ts'
 
@@ -17,6 +17,13 @@ function object(value: unknown): Record<string, unknown> {
 
 async function body(c: Context) {
   return object(await c.req.json().catch(() => { throw invalid('Invalid JSON body') }))
+}
+
+function readJvmOpts(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) {
+    throw invalid('JVM options must be a single line of up to 4096 characters without control characters')
+  }
+  return value.trim()
 }
 
 function key(c: Context) {
@@ -88,13 +95,16 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
     if (typeof input.minecraftVersion !== 'string' || typeof input.planId !== 'string') {
       throw invalid('Minecraft version and plan are required')
     }
+    const jvmOpts = input.jvmOpts === undefined ? '' : readJvmOpts(input.jvmOpts)
     const databases = input.databases === undefined ? {} : object(input.databases)
     const selections = Object.keys(databases).sort().map((value) => {
       const slot = parseSlot(value)
       return { slot, ...databaseInput(slot, databases[slot]) }
     })
+    const fingerprint = [name, input.minecraftVersion, input.planId, selections]
+    if (jvmOpts) fingerprint.push(jvmOpts)
     const operationId = await transaction(db, (conn) => idempotent(
-      conn, user, 'create', key(c), JSON.stringify([name, input.minecraftVersion, input.planId, selections]), async () => {
+      conn, user, 'create', key(c), JSON.stringify(fingerprint), async () => {
         const minecraft = catalog.minecraftVersions.find((entry) => entry.version === input.minecraftVersion)
         const plan = catalog.plans.find((entry) => entry.id === input.planId)
         if (!minecraft || !plan) throw invalid('Unknown Minecraft version or plan')
@@ -106,13 +116,31 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
             configuration, desired_state, observed_state
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stopped', 'provisioning')
         `, [id, user, name, minecraft.version, placement.namespace, resource,
-          placement.velocityPrefix + id, JSON.stringify({ minecraft, plan, storageClass: placement.storageClass })])
+          placement.velocityPrefix + id, JSON.stringify({ minecraft, plan, storageClass: placement.storageClass, ...(jvmOpts ? { jvmOpts } : {}) })])
         await conn.query('INSERT INTO server_file_operations (server_id) VALUES (?)', [id])
         for (const selection of selections) await optIn(conn, id, selection.slot, selection, () => allowedImage(catalog, selection), databaseStorage)
         return enqueue(conn, user, id, 'create')
       },
     ))
     return c.json({ operationId }, 202)
+  })
+
+  app.get('/servers/:id/jvm-opts', async (c) => {
+    const server = await authorize(db, c.get('user').id, c.req.param('id'), 'manage')
+    return c.json({ jvmOpts: serverConfiguration(server).jvmOpts ?? '' })
+  })
+
+  app.patch('/servers/:id/jvm-opts', async (c) => {
+    const jvmOpts = readJvmOpts((await body(c)).jvmOpts)
+    await transaction(db, async (conn) => {
+      const server = await authorize(conn, c.get('user').id, c.req.param('id'), 'manage', true)
+      await ensureIdle(conn, server, 'settings')
+      const configuration = serverConfiguration(server)
+      if (jvmOpts) configuration.jvmOpts = jvmOpts
+      else delete configuration.jvmOpts
+      await conn.query('UPDATE servers SET configuration = ? WHERE id = ?', [JSON.stringify(configuration), server.id])
+    })
+    return c.json({ jvmOpts })
   })
 
   for (const kind of ['start', 'stop', 'delete'] as const) {

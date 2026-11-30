@@ -10,33 +10,133 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
+import { Route as AuthenticatedServersIndexRouteImport } from './routes/_authenticated/servers.index'
+import { Route as AuthenticatedServersServerIdRouteImport } from './routes/_authenticated/servers.$serverId'
+import { Route as AuthenticatedServersNewRouteImport } from './routes/_authenticated/servers.new'
+import { Route as AuthenticatedServersServerIdIndexRouteImport } from './routes/_authenticated/servers.$serverId.index'
+import { Route as AuthenticatedServersServerIdConsoleRouteImport } from './routes/_authenticated/servers.$serverId.console'
+import { Route as AuthenticatedServersServerIdDatabasesRouteImport } from './routes/_authenticated/servers.$serverId.databases'
+import { Route as AuthenticatedServersServerIdFilesRouteImport } from './routes/_authenticated/servers.$serverId.files'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedRoute = AuthenticatedRouteImport.update({
+  id: '/_authenticated',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthenticatedServersIndexRoute =
+  AuthenticatedServersIndexRouteImport.update({
+    id: '/servers/',
+    path: '/servers/',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
+const AuthenticatedServersServerIdRoute =
+  AuthenticatedServersServerIdRouteImport.update({
+    id: '/servers/$serverId',
+    path: '/servers/$serverId',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
+const AuthenticatedServersNewRoute = AuthenticatedServersNewRouteImport.update({
+  id: '/servers/new',
+  path: '/servers/new',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedServersServerIdIndexRoute =
+  AuthenticatedServersServerIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedServersServerIdRoute,
+  } as any)
+const AuthenticatedServersServerIdConsoleRoute =
+  AuthenticatedServersServerIdConsoleRouteImport.update({
+    id: '/console',
+    path: '/console',
+    getParentRoute: () => AuthenticatedServersServerIdRoute,
+  } as any)
+const AuthenticatedServersServerIdDatabasesRoute =
+  AuthenticatedServersServerIdDatabasesRouteImport.update({
+    id: '/databases',
+    path: '/databases',
+    getParentRoute: () => AuthenticatedServersServerIdRoute,
+  } as any)
+const AuthenticatedServersServerIdFilesRoute =
+  AuthenticatedServersServerIdFilesRouteImport.update({
+    id: '/files',
+    path: '/files',
+    getParentRoute: () => AuthenticatedServersServerIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/servers/$serverId': typeof AuthenticatedServersServerIdRouteWithChildren
+  '/servers/new': typeof AuthenticatedServersNewRoute
+  '/servers/': typeof AuthenticatedServersIndexRoute
+  '/servers/$serverId/console': typeof AuthenticatedServersServerIdConsoleRoute
+  '/servers/$serverId/databases': typeof AuthenticatedServersServerIdDatabasesRoute
+  '/servers/$serverId/files': typeof AuthenticatedServersServerIdFilesRoute
+  '/servers/$serverId/': typeof AuthenticatedServersServerIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/servers/new': typeof AuthenticatedServersNewRoute
+  '/servers': typeof AuthenticatedServersIndexRoute
+  '/servers/$serverId/console': typeof AuthenticatedServersServerIdConsoleRoute
+  '/servers/$serverId/databases': typeof AuthenticatedServersServerIdDatabasesRoute
+  '/servers/$serverId/files': typeof AuthenticatedServersServerIdFilesRoute
+  '/servers/$serverId': typeof AuthenticatedServersServerIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/_authenticated': typeof AuthenticatedRouteWithChildren
+  '/_authenticated/servers/$serverId': typeof AuthenticatedServersServerIdRouteWithChildren
+  '/_authenticated/servers/new': typeof AuthenticatedServersNewRoute
+  '/_authenticated/servers/': typeof AuthenticatedServersIndexRoute
+  '/_authenticated/servers/$serverId/console': typeof AuthenticatedServersServerIdConsoleRoute
+  '/_authenticated/servers/$serverId/databases': typeof AuthenticatedServersServerIdDatabasesRoute
+  '/_authenticated/servers/$serverId/files': typeof AuthenticatedServersServerIdFilesRoute
+  '/_authenticated/servers/$serverId/': typeof AuthenticatedServersServerIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/servers/$serverId'
+    | '/servers/new'
+    | '/servers/'
+    | '/servers/$serverId/console'
+    | '/servers/$serverId/databases'
+    | '/servers/$serverId/files'
+    | '/servers/$serverId/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/'
+    | '/servers/new'
+    | '/servers'
+    | '/servers/$serverId/console'
+    | '/servers/$serverId/databases'
+    | '/servers/$serverId/files'
+    | '/servers/$serverId'
+  id:
+    | '__root__'
+    | '/'
+    | '/_authenticated'
+    | '/_authenticated/servers/$serverId'
+    | '/_authenticated/servers/new'
+    | '/_authenticated/servers/'
+    | '/_authenticated/servers/$serverId/console'
+    | '/_authenticated/servers/$serverId/databases'
+    | '/_authenticated/servers/$serverId/files'
+    | '/_authenticated/servers/$serverId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +148,109 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated': {
+      id: '/_authenticated'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AuthenticatedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/servers/': {
+      id: '/_authenticated/servers/'
+      path: '/servers'
+      fullPath: '/servers/'
+      preLoaderRoute: typeof AuthenticatedServersIndexRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/servers/$serverId': {
+      id: '/_authenticated/servers/$serverId'
+      path: '/servers/$serverId'
+      fullPath: '/servers/$serverId'
+      preLoaderRoute: typeof AuthenticatedServersServerIdRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/servers/new': {
+      id: '/_authenticated/servers/new'
+      path: '/servers/new'
+      fullPath: '/servers/new'
+      preLoaderRoute: typeof AuthenticatedServersNewRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/servers/$serverId/': {
+      id: '/_authenticated/servers/$serverId/'
+      path: '/'
+      fullPath: '/servers/$serverId/'
+      preLoaderRoute: typeof AuthenticatedServersServerIdIndexRouteImport
+      parentRoute: typeof AuthenticatedServersServerIdRoute
+    }
+    '/_authenticated/servers/$serverId/console': {
+      id: '/_authenticated/servers/$serverId/console'
+      path: '/console'
+      fullPath: '/servers/$serverId/console'
+      preLoaderRoute: typeof AuthenticatedServersServerIdConsoleRouteImport
+      parentRoute: typeof AuthenticatedServersServerIdRoute
+    }
+    '/_authenticated/servers/$serverId/databases': {
+      id: '/_authenticated/servers/$serverId/databases'
+      path: '/databases'
+      fullPath: '/servers/$serverId/databases'
+      preLoaderRoute: typeof AuthenticatedServersServerIdDatabasesRouteImport
+      parentRoute: typeof AuthenticatedServersServerIdRoute
+    }
+    '/_authenticated/servers/$serverId/files': {
+      id: '/_authenticated/servers/$serverId/files'
+      path: '/files'
+      fullPath: '/servers/$serverId/files'
+      preLoaderRoute: typeof AuthenticatedServersServerIdFilesRouteImport
+      parentRoute: typeof AuthenticatedServersServerIdRoute
+    }
   }
 }
 
+interface AuthenticatedServersServerIdRouteChildren {
+  AuthenticatedServersServerIdConsoleRoute: typeof AuthenticatedServersServerIdConsoleRoute
+  AuthenticatedServersServerIdDatabasesRoute: typeof AuthenticatedServersServerIdDatabasesRoute
+  AuthenticatedServersServerIdFilesRoute: typeof AuthenticatedServersServerIdFilesRoute
+  AuthenticatedServersServerIdIndexRoute: typeof AuthenticatedServersServerIdIndexRoute
+}
+
+const AuthenticatedServersServerIdRouteChildren: AuthenticatedServersServerIdRouteChildren =
+  {
+    AuthenticatedServersServerIdConsoleRoute:
+      AuthenticatedServersServerIdConsoleRoute,
+    AuthenticatedServersServerIdDatabasesRoute:
+      AuthenticatedServersServerIdDatabasesRoute,
+    AuthenticatedServersServerIdFilesRoute:
+      AuthenticatedServersServerIdFilesRoute,
+    AuthenticatedServersServerIdIndexRoute:
+      AuthenticatedServersServerIdIndexRoute,
+  }
+
+const AuthenticatedServersServerIdRouteWithChildren =
+  AuthenticatedServersServerIdRoute._addFileChildren(
+    AuthenticatedServersServerIdRouteChildren,
+  )
+
+interface AuthenticatedRouteChildren {
+  AuthenticatedServersServerIdRoute: typeof AuthenticatedServersServerIdRouteWithChildren
+  AuthenticatedServersNewRoute: typeof AuthenticatedServersNewRoute
+  AuthenticatedServersIndexRoute: typeof AuthenticatedServersIndexRoute
+}
+
+const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
+  AuthenticatedServersServerIdRoute:
+    AuthenticatedServersServerIdRouteWithChildren,
+  AuthenticatedServersNewRoute: AuthenticatedServersNewRoute,
+  AuthenticatedServersIndexRoute: AuthenticatedServersIndexRoute,
+}
+
+const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
+  AuthenticatedRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AuthenticatedRoute: AuthenticatedRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

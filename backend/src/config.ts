@@ -85,15 +85,18 @@ function validPaperDownloadUrl(value: unknown) {
 }
 
 export function loadCatalog(): Catalog {
-  const catalog = JSON.parse(readFileSync(required('CATALOG_FILE'), 'utf8')) as Catalog
-  const legacy = new Set(['1.13.2', '1.14.4', '1.15.2', '1.16.5', '1.17.1', '1.18.2', '1.19.4', '1.20.6', '1.21.11'])
+  return validateCatalog(JSON.parse(readFileSync(required('CATALOG_FILE'), 'utf8')) as Catalog)
+}
+
+export function validateCatalog(catalog: Catalog): Catalog {
+  const legacy = new Set(['1.12.2', '1.13.2', '1.14.4', '1.15.2', '1.16.5', '1.17.1', '1.18.2', '1.19.4', '1.20.6', '1.21.11'])
   const series = new Set<string>()
   for (const entry of catalog.minecraftVersions) {
     const family = entry.version.split('.').slice(0, 2).join('.')
-    if ((!legacy.has(entry.version) && !/^(?:2[6-9]|[3-9][0-9]|[1-9][0-9]{2,})\.\d+\.\d+$/.test(entry.version))
+    if ((!legacy.has(entry.version) && !/^(?:2[6-9]|[3-9][0-9]|[1-9][0-9]{2,})\.\d+(\.\d+)?$/.test(entry.version))
       || (entry.paperDownloadUrl !== undefined && !validPaperDownloadUrl(entry.paperDownloadUrl))
-      || series.has(family) || !/^[\w][\w.-]{0,127}$/.test(entry.imageTag)
-      || !Number.isSafeInteger(entry.paperBuild) || entry.paperBuild < (entry.version === '1.13.2' ? 377 : 1)) {
+      || series.has(family) || !/^[\w][\w.-]{0,127}(-jdk)?$/.test(entry.imageTag)
+      || !Number.isSafeInteger(entry.paperBuild) || entry.paperBuild < 1) {
       throw new Error('Invalid Minecraft catalog entry')
     }
     series.add(family)

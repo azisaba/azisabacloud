@@ -1,22 +1,30 @@
-import { createFileRoute } from '@tanstack/react-router'
-import {Button} from "#/components/ui/button.tsx";
-import {Spinner} from "#/components/ui/spinner.tsx";
+import { createFileRoute, redirect } from '@tanstack/react-router'
+import { buttonVariants } from '#/components/ui/button'
+import { currentUser } from '#/lib/api'
 
-export const Route = createFileRoute('/')({ component: Home })
+export const Route = createFileRoute('/')({
+  loader: async ({ abortController }) => {
+    if (await currentUser(abortController.signal))
+      throw redirect({ to: '/servers' })
+  },
+  component: Login,
+})
 
-function Home() {
+function Login() {
   return (
-    <div className="p-8">
-      <h1 className="text-4xl font-bold">Welcome to TanStack Start</h1>
-      <p className="mt-4 text-lg">
-        Edit <code>src/routes/index.tsx</code> to get started.
-      </p>
-      <p>
-        <Button variant="outline" disabled>
-          <Spinner data-icon="inline-start" />
-          Creating
-        </Button>
-      </p>
-    </div>
+    <main className="grid min-h-svh place-items-center bg-muted/40 p-6">
+      <section className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8 shadow-sm">
+        <h1 className="text-2xl font-semibold">AzisabaCloud</h1>
+        <p className="text-sm text-muted-foreground">
+          Minecraft テストサーバー管理
+        </p>
+        <a
+          href="/auth/discord"
+          className={buttonVariants({ className: 'w-full' })}
+        >
+          Discord でログイン
+        </a>
+      </section>
+    </main>
   )
 }

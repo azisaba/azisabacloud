@@ -45,6 +45,21 @@ Paper の標準配布元から指定ビルドを取得できない場合は、�
 
 `GET /auth/discord` からログインを開始します。ログイン済みの利用者は仕様書に記載の API を利用できます。変更系 API には公開オリジンと一致する `Origin` が必要です。`POST /auth/logout` は公開オリジンと一致する `Origin` ヘッダーを要求します。
 
+## カタログを生成する
+
+`backend/` で実行すると、`catalog.json` を生成します。既定では Minecraft 1.21.11、Java 21、CPU 2・メモリ 2 GiB・ストレージ 2 GiB のプランと、MySQL・MariaDB・Redis の既定設定を出力します。Paper のビルド番号は [PaperMC Downloads Service](https://docs.papermc.io/misc/downloads-service/) から取得します。
+
+```sh
+pnpm generate-catalog
+pnpm generate-catalog --output catalog.next.json \
+  --minecraft 1.21.11:java21 --minecraft 1.20.6:java21 \
+  --plan small:1:2Gi:5Gi --plan medium:2:4Gi:10Gi
+```
+
+`--minecraft VERSION:IMAGE_TAG:PAPER_BUILD` で確認済みのビルドを固定できます。すべて固定した場合はオフラインで生成できます。指定したバージョンの安定ビルドを取得できなければ生成を中止します。既存ファイルへの上書きは行いません。`--output -` で標準出力に出せます。
+
+生成後は対象環境で Paper の起動と Velocity からの接続を確認し、出力ファイルを `CATALOG_FILE` に指定してください。
+
 ## クラスタへの配備
 
 既存 MariaDB に `migrations/` を番号順に適用してから API とワーカーを起動します。API とワーカーは同じ DB を使用します。Web API 用 Pod には `PROCESS_MODE=api`、操作ワーカー用 Pod には `PROCESS_MODE=worker` を設定します。既定の `all` は両方を同一プロセスで実行します。ワーカーが強制終了した場合は DB 接続の解放後に別のワーカーが未完了操作を再開します。
@@ -89,27 +104,65 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 
 作成者以外に操作を許可する場合は、管理者が `server_permissions` に対象のサーバー ID、Discord ユーザー ID、権限を登録します。閲覧には `read`、起動・停止・削除・DB の有効化と操作履歴には `manage`、ログ・ファイル・RCON・DB 接続情報にはそれぞれ `logs`、`files`、`commands`、`database_connection` が必要です。
 
-### kind のワーカーを更新する
+サーバー概要の `JVM_OPTS` は管理権限を持つ利用者が保存できます。変更は停止後の次回起動で反映されます。既存環境を更新する際は、ワーカーの ServiceAccount に対象 Namespace の `apps/statefulsets` への `patch` を許可してください。リポジトリの Terraform にはこの権限が含まれます。
 
-ローカル kind の `azisabacloud-local` で、バックエンドディレクトリから実行します。イメージタグは更新ごとに新しい値を使います。
+### テスト用 kind にデプロイする
+
+以下は既存のローカルクラスタ `azisabacloud-local` 用の手順です。リポジトリのルートで実行します。更新対象は Namespace `azisabacloud-panel` の `azisabacloud-api` と `azisabacloud-worker` です。両方が起動時にカタログを検証するため、`src/config.ts` の変更は両方に配備します。
 
 ```sh
-image=azisabacloud-backend:local-worker-$(date -u +%Y%m%d%H%M%S)
-docker build -t "$image" .
-/tmp/azcloud-kind-local/kind load docker-image "$image" --name azisabacloud-local
-
 kubectl_local() {
   /tmp/azcloud-kind-local/kubectl \
     --kubeconfig /tmp/azcloud-kind-local/kubeconfig \
     --context kind-azisabacloud-local \
     -n azisabacloud-panel "$@"
 }
-
-kubectl_local set image deployment/azisabacloud-worker worker="$image"
-kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s
 ```
 
-`KUVEL_INITIAL_SERVER` を変更する場合は、`.env.local` に値を記録し、ワーカーの Deployment にも渡します。ファイルの変更だけでは Pod に反映されません。例えば有効にするには、上の `kubectl_local` を使って次を実行します。
+1. フロントエンドをビルドし、バックエンドと同じイメージに同梱します。バックエンドの通常の Docker ビルドでは `dist/` が除外されるため、同梱用に一時ディレクトリを使います。タグはデプロイごとに作り直します。
+
+   ```sh
+   tag=$(date -u +%Y%m%d%H%M%S)
+   base="azisabacloud-backend:local-base-$tag"
+   image="azisabacloud-backend:local-$tag"
+   stage=$(mktemp -d)
+
+   pnpm --dir frontend build &&
+     docker build -t "$base" backend &&
+     cp -a backend/dist "$stage/dist" &&
+     printf 'FROM %s\nCOPY dist /app/dist\n' "$base" > "$stage/Dockerfile" &&
+     docker build -t "$image" "$stage" &&
+     /tmp/azcloud-kind-local/kind load docker-image "$image" --name azisabacloud-local
+   ```
+
+2. カタログの内容も変更した場合は、更新後の `catalog.json` を既存の ConfigMap に反映します。以下の例は `backend/catalog.json` を使います。バリデーションのコードだけを変更した場合は、この手順を省略できます。
+
+   ```sh
+   kubectl_local create configmap catalog \
+     --from-file=catalog.json=backend/catalog.json \
+     --dry-run=client -o yaml | kubectl_local apply -f -
+   ```
+
+3. イメージをロードしたシェルで続けて実行します。API とワーカーの両方について、ローリング更新の完了を待ちます。
+
+   ```sh
+   kubectl_local set image deployment/azisabacloud-worker worker="$image" &&
+     kubectl_local set image deployment/azisabacloud-api api="$image" &&
+     kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s &&
+     kubectl_local rollout status deployment/azisabacloud-api --timeout=120s
+   ```
+
+   起動に失敗した場合は、`kubectl_local logs deployment/azisabacloud-api --previous` または `kubectl_local logs deployment/azisabacloud-worker --previous` で直前のコンテナのログを確認できます。
+
+ホストから画面を開くには、次のコマンドを実行したままブラウザで `http://127.0.0.1:17300/` にアクセスします。Discord ログインを試す場合は、`DISCORD_CALLBACK_URL` と同じ HTTPS オリジンから、この転送先にアクセスできるようにします。
+
+```sh
+kubectl_local port-forward svc/azisabacloud-api 17300:3000
+```
+
+#### ワーカーの環境変数だけを変更する
+
+`KUVEL_INITIAL_SERVER` を変更する場合は、`backend/.env.local` に値を記録し、ワーカーの Deployment にも渡します。ファイルの変更だけでは Pod に反映されません。例えば有効にするには、上の `kubectl_local` を使って次を実行します。
 
 ```sh
 kubectl_local set env deployment/azisabacloud-worker KUVEL_INITIAL_SERVER=true
