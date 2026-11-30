@@ -1,0 +1,12 @@
+type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503
+
+export class ApiError extends Error {
+  readonly status: ApiErrorStatus
+  readonly code: string
+
+  constructor(status: ApiErrorStatus, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}

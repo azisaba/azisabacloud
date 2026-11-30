@@ -1,0 +1,119 @@
+# AzisabaCloud バックエンド
+
+Node.js 24 と MariaDB を使います。HTTPS を終端する Ingress で、同じオリジンからフロントエンドと API を提供してください。ビルド済みのフロントエンドを `dist/` に配置すると、API プロセスから配信できます。
+
+```sh
+pnpm install --frozen-lockfile
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/001_auth.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/002_servers.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/003_file_operations.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/004_database_storage.sql
+pnpm typecheck
+pnpm start
+```
+
+環境変数は `.env.example` を `.env` にコピーし、空欄と配備先に依存する値を設定します。Node.js にファイルを読み込ませる場合は `node --env-file=.env src/index.ts` を使います。Kubernetes では設定値を ConfigMap、`DATABASE_URL` と `DISCORD_CLIENT_SECRET` を Secret として渡します。
+
+| 環境変数 | 内容 |
+| --- | --- |
+| `DATABASE_URL` | 既存 MariaDB の接続 URL（`mariadb://user:password@host:3306/azcloud`）。Kubernetes Secret から渡す |
+| `DATABASE_CA_FILE` | MariaDB の TLS 用 CA 証明書をマウントしたパス。指定時は証明書とサーバー名を検証する |
+| `DISCORD_CLIENT_ID` | Discord OAuth アプリの ID |
+| `DISCORD_CLIENT_SECRET` | Discord OAuth アプリのシークレット。Kubernetes Secret から渡す |
+| `DISCORD_CALLBACK_URL` | Discord に登録した公開 HTTPS URL。パスは `/auth/discord/callback` |
+| `DISCORD_GUILD_ID` | ロール確認先の Guild ID |
+| `DISCORD_ALLOWED_ROLE_IDS` | 許可ロール ID のカンマ区切り |
+| `SESSION_TTL_SECONDS` | セッション有効期間。既定値は 1800 秒、上限は 3600 秒 |
+| `CATALOG_FILE` | 管理者が配備する公開用カタログ JSON のパス |
+| `PORT` | HTTP ポート。既定値は 3000 |
+
+カタログの JSON は下記の構造です。稼働確認済みの Minecraft と Paper の組み合わせを `minecraftVersions` に設定します。各項目は `version`、`imageTag`、整数の `paperBuild` を持ちます。プランの各項目は `id`、`cpu`、`memory`、`storage` を持ちます。カタログの公開項目はログイン済み利用者に返します。
+
+Paper の標準配布元から指定ビルドを取得できない場合は、対象項目の `paperDownloadUrl` に、そのビルドに固定された管理者運用の HTTPS ミラー URL を指定できます。認証情報、クエリ、フラグメント付きの URL は使えません。URL はサーバー作成時に保存され、公開カタログ API には含まれません。ミラーへのアクセスはゲーム Pod の egress 設定で許可します。
+
+```json
+{
+  "minecraftVersions": [],
+  "plans": [],
+  "databases": {
+    "mysql": { "defaultImage": "mysql:latest", "allowedRepositories": ["mysql"] },
+    "mariadb": { "defaultImage": "mariadb:latest", "allowedRepositories": ["mariadb"] },
+    "redis": { "defaultImage": "redis:latest", "allowedRepositories": ["redis"] }
+  }
+}
+```
+
+`GET /auth/discord` からログインを開始します。ログイン済みの利用者は仕様書に記載の API を利用できます。変更系 API には公開オリジンと一致する `Origin` が必要です。`POST /auth/logout` は公開オリジンと一致する `Origin` ヘッダーを要求します。
+
+## クラスタへの配備
+
+既存 MariaDB に `migrations/` を番号順に適用してから API とワーカーを起動します。API とワーカーは同じ DB を使用します。Web API 用 Pod には `PROCESS_MODE=api`、操作ワーカー用 Pod には `PROCESS_MODE=worker` を設定します。既定の `all` は両方を同一プロセスで実行します。ワーカーが強制終了した場合は DB 接続の解放後に別のワーカーが未完了操作を再開します。
+
+バックエンドは `docker build -t <backend-image> .`、ファイル管理と Paper 初期化の補助イメージは `docker build -t <files-image> runtime` でビルドできます。Pod に Terraform が作成した ServiceAccount を指定し、ラベル `app.kubernetes.io/name: azisabacloud` を付けます。フロントエンドを同梱する場合は `/app/dist` にビルド成果物を配置します。
+
+| 環境変数 | 内容 |
+| --- | --- |
+| `MINECRAFT_NAMESPACE` | 新規サーバーの配置先。既定値は `minecraft-azisabacloud` |
+| `MINECRAFT_STORAGE_CLASS` | Minecraft の RWX 用 StorageClass。既定値は `nfs-client` |
+| `VELOCITY_SECRET_NAME`、`VELOCITY_SECRET_KEY` | 各 Minecraft Namespace に配置した既存共有 Secret の名前とキー。キーの既定値は `secret` |
+| `VELOCITY_NAME_PREFIX` | UUID の前に付ける Kuvel 登録名の接頭辞。既定値は `azcloud-` |
+| `KUVEL_DISCOVERY_KEY`、`KUVEL_NAME_KEY` | Kuvel 用 discovery ラベルと登録名キー。仕様書の公開既定値を使用 |
+| `KUVEL_NO_SUFFIX_KEY` | 接尾辞を無効化するラベルキー。既定値は `kuvel.azisaba.net/disable-name-suffix` |
+| `VELOCITY_ONLINE_MODE` | 既存 Velocity の `online-mode` と同じ値。既定値は `true` |
+| `KUVEL_DISCOVERY_VALUE` | discovery ラベルの値。既定値は `true` |
+| `KUVEL_INITIAL_SERVER` | 新規 StatefulSet のゲーム Pod に付ける `kuvel.azisaba.net/initial-server` の値。既定値は `false` |
+| `KUVEL_NAME_KIND` | 登録名キーを `annotation` または `label` に設定。既定値は `label` |
+| `FILES_IMAGE` | 補助イメージの参照 |
+| `DB_STORAGE_CLASS`、`DB_STORAGE` | 専用 DB の RWO 用 StorageClass と容量。容量の既定値は `5Gi`。新規 opt-in 時の値を保存し、再試行でも使用する |
+| `PANEL_PEER`、`VELOCITY_PEER` | 通信を許可する NetworkPolicy peer の JSON。namespaceSelector と podSelector の両方に matchLabels を指定 |
+| `DB_ADMIN_PEERS` | 同形式の DB 管理サービス peer の JSON 配列。既定値は空配列 |
+| `CLUSTER_DOMAIN` | Service DNS の suffix。既定値は `cluster.local` |
+| `OPERATION_TIMEOUT_SECONDS` | readiness・削除待ちの各段階の上限。既定値は 600 秒 |
+| `GAME_TERMINATION_GRACE_SECONDS` | ワールド保存を待つ猶予。既定値は 120 秒 |
+| `FILE_MAX_BYTES` | 1 ファイルのアップロード・ダウンロード上限。既定値は 64 MiB |
+
+NetworkPolicy peer の形式は次のとおりです。
+
+```json
+{
+  "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "panel"}},
+  "podSelector": {"matchLabels": {"app.kubernetes.io/name": "azisabacloud"}}
+}
+```
+
+Terraform の `game_egress` に DNS と Minecraft・Paper の取得先を指定し、`panel_ingress` に Ingress から API への通信、`panel_egress` に DNS、Kubernetes API、MariaDB、Discord、レジストリ、RCON・ファイル管理への通信を指定します。クラスタの CNI が NetworkPolicy を適用することを確認してください。Kuvel の監視先と RBAC、共有 Secret、Terraform の管理対象には既存サーバーの旧 Namespace も含めます。
+
+カタログには既存 Velocity との接続試験を通過した安定版の組み合わせを登録します。NFS provisioner の reclaim policy とアーカイブ設定は実データの削除試験で確認します。ゲームデータ用 PVC は UID/GID 1000 で書き込み可能な設定が必要です。
+
+Terraform に `backend_image` を指定すると API とワーカーの Deployment、および `azisabacloud-api:3000` の ClusterIP Service を作成します。対象 Namespace に環境変数と `catalog.json` を持つ ConfigMap、`DATABASE_URL` と `DISCORD_CLIENT_SECRET` を持つ Secret を事前に作成します。名前は `backend_config_map` と `backend_secret` で指定できます。既存 HTTPS Ingress のバックエンドにはこの Service を指定します。
+
+作成者以外に操作を許可する場合は、管理者が `server_permissions` に対象のサーバー ID、Discord ユーザー ID、権限を登録します。閲覧には `read`、起動・停止・削除・DB の有効化と操作履歴には `manage`、ログ・ファイル・RCON・DB 接続情報にはそれぞれ `logs`、`files`、`commands`、`database_connection` が必要です。
+
+### kind のワーカーを更新する
+
+ローカル kind の `azisabacloud-local` で、バックエンドディレクトリから実行します。イメージタグは更新ごとに新しい値を使います。
+
+```sh
+image=azisabacloud-backend:local-worker-$(date -u +%Y%m%d%H%M%S)
+docker build -t "$image" .
+/tmp/azcloud-kind-local/kind load docker-image "$image" --name azisabacloud-local
+
+kubectl_local() {
+  /tmp/azcloud-kind-local/kubectl \
+    --kubeconfig /tmp/azcloud-kind-local/kubeconfig \
+    --context kind-azisabacloud-local \
+    -n azisabacloud-panel "$@"
+}
+
+kubectl_local set image deployment/azisabacloud-worker worker="$image"
+kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s
+```
+
+`KUVEL_INITIAL_SERVER` を変更する場合は、`.env.local` に値を記録し、ワーカーの Deployment にも渡します。ファイルの変更だけでは Pod に反映されません。例えば有効にするには、上の `kubectl_local` を使って次を実行します。
+
+```sh
+kubectl_local set env deployment/azisabacloud-worker KUVEL_INITIAL_SERVER=true
+kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s
+```
+
+設定は以降に新規作成される StatefulSet の Pod テンプレートに反映されます。

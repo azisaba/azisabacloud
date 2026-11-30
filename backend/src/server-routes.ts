@@ -1,0 +1,170 @@
+import { randomUUID } from 'node:crypto'
+import { Hono, type Context } from 'hono'
+import type { Database } from './db.ts'
+import type { Catalog } from './app.ts'
+import type { AuthEnvironment } from './auth.ts'
+import { ApiError } from './errors.ts'
+import {
+  authorize, checkId, enqueue, ensureIdle, idempotent, invalid, optIn, publicServer,
+  publicSlots, slots, transaction, type DatabaseStorage, type Engine, type Operation,
+  type Placement, type Server, type Slot,
+} from './server-store.ts'
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('Expected a JSON object')
+  return value as Record<string, unknown>
+}
+
+async function body(c: Context) {
+  return object(await c.req.json().catch(() => { throw invalid('Invalid JSON body') }))
+}
+
+function key(c: Context) {
+  const value = c.req.header('Idempotency-Key')
+  if (!value || !/^[!-~]{1,200}$/.test(value)) throw invalid('A valid Idempotency-Key is required')
+  return value
+}
+
+function parseSlot(value: string): Slot {
+  if (value !== 'sql' && value !== 'redis') throw invalid('Invalid database slot')
+  return value
+}
+
+function databaseInput(slot: Slot, input: unknown): { engine: Engine; image?: string } {
+  const data = object(input)
+  const engine = slot === 'redis' && data.engine === undefined ? 'redis' : data.engine
+  if (slot === 'sql' ? engine !== 'mysql' && engine !== 'mariadb' : engine !== 'redis') {
+    throw invalid('Invalid database engine')
+  }
+  if (data.image !== undefined && (typeof data.image !== 'string' || data.image.length > 512)) {
+    throw invalid('Invalid database image')
+  }
+  return { engine: engine as Engine, image: data.image }
+}
+
+function allowedImage(catalog: Catalog, input: { engine: Engine; image?: string }) {
+  const rule = catalog.databases[input.engine]
+  const image = input.image ?? rule.defaultImage
+  if (typeof image !== 'string' || !rule.allowedRepositories.some((repository) => {
+    if (!image.startsWith(repository)) return false
+    return /^(?::[\w][\w.-]{0,127}|@sha256:[a-f0-9]{64})$/.test(image.slice(repository.length))
+  })) throw invalid('Database image must specify an allowed repository and tag or digest')
+  return image
+}
+
+export function serverRoutes(db: Database, catalog: Catalog, placement: Placement, databaseStorage?: DatabaseStorage) {
+  const app = new Hono<AuthEnvironment>()
+
+  app.get('/servers', async (c) => {
+    const { rows } = await db.query<Server>(`
+      SELECT * FROM servers s WHERE deleted_at IS NULL AND (owner_id = ? OR EXISTS (
+        SELECT 1 FROM server_permissions p WHERE p.server_id = s.id AND user_id = ? AND permission = 'read'
+      )) ORDER BY name, id
+    `, [c.get('user').id, c.get('user').id])
+    if (!rows.length) return c.json([])
+    const databases = await db.query<Awaited<ReturnType<typeof slots>>[number] & { server_id: string }>(
+      'SELECT * FROM database_slots WHERE server_id IN (' + rows.map(() => '?').join(', ') + ')',
+      rows.map((server) => server.id),
+    )
+    const byServer = new Map<string, Awaited<ReturnType<typeof slots>>>()
+    for (const row of databases.rows) {
+      const list = byServer.get(row.server_id) ?? []
+      list.push(row)
+      byServer.set(row.server_id, list)
+    }
+    return c.json(rows.map((server) => publicServer(server, byServer.get(server.id) ?? [])))
+  })
+
+  app.get('/servers/:id', async (c) => {
+    const server = await authorize(db, c.get('user').id, c.req.param('id'), 'read')
+    return c.json(publicServer(server, await slots(db, server.id)))
+  })
+
+  app.post('/servers', async (c) => {
+    const user = c.get('user').id
+    const input = await body(c)
+    const name = typeof input.name === 'string' ? input.name.trim() : ''
+    if (!name || name.length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw invalid('Invalid server name')
+    if (typeof input.minecraftVersion !== 'string' || typeof input.planId !== 'string') {
+      throw invalid('Minecraft version and plan are required')
+    }
+    const databases = input.databases === undefined ? {} : object(input.databases)
+    const selections = Object.keys(databases).sort().map((value) => {
+      const slot = parseSlot(value)
+      return { slot, ...databaseInput(slot, databases[slot]) }
+    })
+    const operationId = await transaction(db, (conn) => idempotent(
+      conn, user, 'create', key(c), JSON.stringify([name, input.minecraftVersion, input.planId, selections]), async () => {
+        const minecraft = catalog.minecraftVersions.find((entry) => entry.version === input.minecraftVersion)
+        const plan = catalog.plans.find((entry) => entry.id === input.planId)
+        if (!minecraft || !plan) throw invalid('Unknown Minecraft version or plan')
+        const id = randomUUID()
+        const resource = 'mc-' + id.replaceAll('-', '')
+        await conn.query(`
+          INSERT INTO servers (
+            id, owner_id, name, minecraft_version, namespace, resource_name, velocity_name,
+            configuration, desired_state, observed_state
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stopped', 'provisioning')
+        `, [id, user, name, minecraft.version, placement.namespace, resource,
+          placement.velocityPrefix + id, JSON.stringify({ minecraft, plan, storageClass: placement.storageClass })])
+        await conn.query('INSERT INTO server_file_operations (server_id) VALUES (?)', [id])
+        for (const selection of selections) await optIn(conn, id, selection.slot, selection, () => allowedImage(catalog, selection), databaseStorage)
+        return enqueue(conn, user, id, 'create')
+      },
+    ))
+    return c.json({ operationId }, 202)
+  })
+
+  for (const kind of ['start', 'stop', 'delete'] as const) {
+    app.on(kind === 'delete' ? 'DELETE' : 'POST', kind === 'delete' ? '/servers/:id' : '/servers/:id/' + kind, async (c) => {
+      const operationId = await transaction(db, async (conn) => {
+        const user = c.get('user').id
+        const server = await authorize(conn, user, c.req.param('id') ?? '', 'manage', true)
+        await ensureIdle(conn, server, kind)
+        const desired = { start: 'running', stop: 'stopped', delete: 'deleting' }[kind]
+        const observed = { start: 'starting', stop: 'stopping', delete: 'deleting' }[kind]
+        await conn.query('UPDATE servers SET desired_state = ?, observed_state = ? WHERE id = ?', [desired, observed, server.id])
+        return enqueue(conn, user, server.id, kind)
+      })
+      return c.json({ operationId }, 202)
+    })
+  }
+
+  app.get('/operations/:id', async (c) => {
+    const { rows: [operation] } = await db.query<Operation>(
+      'SELECT * FROM operations WHERE id = ?', [checkId(c.req.param('id'))],
+    )
+    if (!operation) throw new ApiError(404, 'not_found', 'Operation not found')
+    await authorize(db, c.get('user').id, operation.server_id, 'manage', false, true)
+    return c.json({
+      id: operation.id, serverId: operation.server_id, kind: operation.kind, slot: operation.slot,
+      state: operation.state, createdAt: operation.created_at, startedAt: operation.started_at,
+      finishedAt: operation.finished_at, failureReason: operation.failure_reason,
+    })
+  })
+
+  app.get('/servers/:id/databases', async (c) => {
+    const server = await authorize(db, c.get('user').id, c.req.param('id'), 'read')
+    return c.json(publicSlots(await slots(db, server.id)))
+  })
+
+  app.post('/servers/:id/databases/:slot', async (c) => {
+    const id = checkId(c.req.param('id'))
+    const slot = parseSlot(c.req.param('slot'))
+    const user = c.get('user').id
+    const data = databaseInput(slot, slot === 'redis' && !c.req.raw.body ? {} : await body(c))
+    const operationId = await transaction(db, async (conn) => {
+      const server = await authorize(conn, user, id, 'manage', true, true)
+      return idempotent(conn, user, `database:${id}:${slot}`, key(c),
+        JSON.stringify(data), async () => {
+          if (server.deleted_at) throw new ApiError(404, 'not_found', 'Server not found')
+          await ensureIdle(conn, server, 'database')
+          await optIn(conn, id, slot, data, () => allowedImage(catalog, data), databaseStorage)
+          return enqueue(conn, user, id, 'database', slot)
+        })
+    })
+    return c.json({ operationId }, 202)
+  })
+
+  return app
+}
