@@ -1,9 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createFileRoute, getRouteApi } from '@tanstack/react-router'
-import { ApiError, api, currentUser, errorMessage, jsonBody } from '#/lib/api'
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import {
+  ApiError,
+  api,
+  currentUser,
+  errorMessage,
+  jsonBody,
+  notifySessionEnded,
+} from '#/lib/api'
 import type { Server } from '#/lib/api'
 import { readLogs } from '#/lib/log-stream'
+import { ServerActions } from '#/components/server-actions'
 import { Button } from '#/components/ui/button'
 import { Input } from '#/components/ui/input'
 
@@ -16,6 +27,7 @@ function ConsolePage() {
   const server = detail.useLoaderData()
   return (
     <div className="space-y-5" key={server.id}>
+      <ServerActions />
       <Logs server={server} />
       <Commands server={server} />
     </div>
@@ -27,32 +39,68 @@ function Logs({ server }: { server: Server }) {
     server.desiredState !== 'deleting' &&
     ['starting', 'running', 'stopping', 'error'].includes(server.observedState)
   const [attempt, setAttempt] = useState(0)
-  const [lines, setLines] = useState<Array<string>>([])
   const [status, setStatus] = useState('')
   const [active, setActive] = useState(false)
-  const output = useRef<HTMLPreElement>(null)
-  const follow = useRef(true)
+  const output = useRef<HTMLDivElement>(null)
+  const terminal = useRef<Terminal | null>(null)
 
   useEffect(() => {
-    if (!eligible) return
+    const host = output.current
+    if (!host) return
+    const term = new Terminal({
+      disableStdin: true,
+      convertEol: true,
+      scrollback: 2000,
+      fontFamily: 'ui-monospace, monospace',
+      fontSize: 12,
+      cursorInactiveStyle: 'none',
+      theme: { background: '#111827', foreground: '#e5e7eb' },
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(host)
+    terminal.current = term
+    fit.fit()
+    const observer = new ResizeObserver(() => fit.fit())
+    observer.observe(host)
+    return () => {
+      observer.disconnect()
+      terminal.current = null
+      term.dispose()
+    }
+  }, [])
+
+  useEffect(() => {
+    const term = terminal.current
+    if (!eligible || !term) return
     const controller = new AbortController()
     setActive(true)
     setStatus('ログに接続中…')
-    setLines([])
-    follow.current = true
-    async function connect() {
+    term.reset()
+    term.write('\x1b[?25l')
+    async function connect(logTerminal: Terminal) {
       try {
         await readLogs(
           server.id,
           controller.signal,
-          () => setStatus('接続中'),
+          () => setStatus('接続済み'),
           (newLines) => {
-            setLines((previous) => [...previous, ...newLines].slice(-2000))
+            const { signal } = controller
+            if (signal.aborted || !newLines.length) return
+            return new Promise<void>((resolve) => {
+              const done = () => {
+                signal.removeEventListener('abort', done)
+                resolve()
+              }
+              signal.addEventListener('abort', done, { once: true })
+              logTerminal.write(newLines.join('\n') + '\n', done)
+            })
           },
         )
         if (controller.signal.aborted) return
-        if (!(await currentUser(controller.signal)))
-          window.dispatchEvent(new Event('azisabacloud:unauthorized'))
+        const user = await currentUser(controller.signal)
+        controller.signal.throwIfAborted()
+        if (!user) notifySessionEnded()
         setStatus('ログ配信が終了しました。')
       } catch (error) {
         if (controller.signal.aborted) return
@@ -60,8 +108,7 @@ function Logs({ server }: { server: Server }) {
           const user = await currentUser(controller.signal).catch(
             () => undefined,
           )
-          if (user === null)
-            window.dispatchEvent(new Event('azisabacloud:unauthorized'))
+          if (user === null) notifySessionEnded()
         }
         setStatus(
           error instanceof ApiError && error.status === 409
@@ -72,14 +119,9 @@ function Logs({ server }: { server: Server }) {
         if (!controller.signal.aborted) setActive(false)
       }
     }
-    void connect()
+    void connect(term)
     return () => controller.abort()
   }, [eligible, server.id, attempt])
-
-  useLayoutEffect(() => {
-    const pre = output.current
-    if (pre && follow.current) pre.scrollTop = pre.scrollHeight
-  }, [lines])
 
   return (
     <section className="space-y-2">
@@ -97,19 +139,14 @@ function Logs({ server }: { server: Server }) {
       <p role="status" className="text-sm text-muted-foreground">
         {eligible ? status : '現在ログを取得できません。'}
       </p>
-      <pre
-        tabIndex={0}
-        aria-label="Minecraft ログ"
-        ref={output}
-        onScroll={(event) => {
-          const pre = event.currentTarget
-          follow.current =
-            pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24
-        }}
-        className="h-96 overflow-auto rounded-lg border bg-muted p-3 font-mono text-xs leading-relaxed"
-      >
-        {lines.join('\n')}
-      </pre>
+      <div className="min-w-0 rounded-lg border bg-[#111827] p-3">
+        <div
+          ref={output}
+          role="region"
+          aria-label="Minecraft ログ"
+          className="h-96 min-w-0"
+        />
+      </div>
     </section>
   )
 }

@@ -15,11 +15,6 @@ export const Route = createRootRoute({
       <Outlet />
     </TooltipProvider>
   ),
-  pendingComponent: () => (
-    <p role="status" className="p-6">
-      読み込み中…
-    </p>
-  ),
   notFoundComponent: () => (
     <main className="space-y-4 p-6">
       <h1 className="text-xl font-semibold">ページが見つかりません</h1>

@@ -40,7 +40,8 @@ export type Catalog = {
     { defaultImage: string; allowedRepositories: Array<string> }
   >
 }
-export type OperationKind = 'create' | 'start' | 'stop' | 'delete' | 'database'
+export type OperationKind =
+  'create' | 'start' | 'stop' | 'restart' | 'delete' | 'database'
 export type Operation = {
   id: string
   serverId: string
@@ -52,6 +53,9 @@ export type Operation = {
   finishedAt: string | null
   failureReason: string | null
 }
+
+let verifiedUser: User | undefined
+let sessionRevision = 0
 
 export class ApiError extends Error {
   constructor(
@@ -78,8 +82,9 @@ export async function request(
   )
   if (response.ok) return response
   const data = await response.json().catch(() => null)
-  if (response.status === 401 && notifyUnauthorized) {
-    window.dispatchEvent(new Event('azisabacloud:unauthorized'))
+  if (response.status === 401) {
+    if (notifyUnauthorized) notifySessionEnded()
+    else clearSession()
   }
   throw new ApiError(
     response.status,
@@ -103,16 +108,27 @@ export function jsonBody(body: unknown, idempotencyKey?: string): RequestInit {
   return { method: 'POST', headers, body: JSON.stringify(body) }
 }
 
+export function sessionUser(signal?: AbortSignal) {
+  return verifiedUser ?? currentUser(signal)
+}
+
 export async function currentUser(signal?: AbortSignal) {
+  const revision = sessionRevision
   try {
-    return await api<User>('/me', { signal }, false)
+    const user = await api<User>('/me', { signal }, false)
+    signal?.throwIfAborted()
+    if (revision !== sessionRevision) return null
+    verifiedUser = user
+    return user
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      clearOperationStorage()
-      return null
-    }
+    if (error instanceof ApiError && error.status === 401) return null
     throw error
   }
+}
+
+export function notifySessionEnded() {
+  clearSession()
+  window.dispatchEvent(new Event('azisabacloud:unauthorized'))
 }
 
 export function errorMessage(error: unknown) {
@@ -125,7 +141,10 @@ export function errorMessage(error: unknown) {
   return '通信に失敗しました。もう一度お試しください。'
 }
 
-export function clearOperationStorage() {
+function clearSession() {
+  verifiedUser = undefined
+  sessionRevision++
+
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index)

@@ -4,12 +4,33 @@
 
 ## ローカル開発
 
+Vite の開発サーバーが画面を配信し、編集を HMR で反映します。`/api/*` と `/auth/*` は Vite がバックエンドへ転送するため、フロントエンドの変更だけならバックエンドの再ビルドや再配備は不要です。
+
+テスト用 kind を使う場合は、リポジトリのルートで下記を別々のターミナルから実行します。
+
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
+/tmp/azcloud-kind-local/kubectl \
+  --kubeconfig /tmp/azcloud-kind-local/kubeconfig \
+  --context kind-azisabacloud-local \
+  -n azisabacloud-panel \
+  port-forward svc/azisabacloud-api 17300:3000
 ```
 
-Vite は既定でポート 3000 を使います。バックエンドは別のポートで起動し、ローカルの HTTPS リバースプロキシから `/api/*` と `/auth/*` をバックエンドに転送します。UI と Vite の WebSocket は Vite に転送します。Discord のコールバック URL とバックエンドの `DISCORD_CALLBACK_URL` には、その公開オリジンの `/auth/discord/callback` を指定してください。バックエンドの準備手順は [backend/README.md](../backend/README.md) にあります。
+```sh
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend dev --host 127.0.0.1 --port 17301
+```
+
+ブラウザで `http://127.0.0.1:17301/` を開きます。Vite の既定ポートは 3000、バックエンドの既定転送先は `http://127.0.0.1:17300` です。別のバックエンドを使う場合は `AZCLOUD_DEV_API_TARGET=http://127.0.0.1:別ポート` を指定して Vite を起動します。
+
+Discord ログインも使う場合は、バックエンドの `DISCORD_CALLBACK_URL` と同じ HTTPS ホストから Vite にアクセスします。例えば、kind のコールバックが `https://azisabacloud.acrylicstyle.dev/auth/discord/callback` の場合は、HTTPS トンネルの転送先を `http://127.0.0.1:17301` に設定し、以下で Vite を起動します。
+
+```sh
+__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=azisabacloud.acrylicstyle.dev \
+  pnpm --dir frontend dev --host 127.0.0.1 --port 17301
+```
+
+トンネルは画面・API・認証の全パスと、HMR 用の WebSocket を Vite に転送します。ブラウザで開くのは HTTPS のホスト名です。Discord に登録するコールバックとバックエンドの `DISCORD_CALLBACK_URL` は、その HTTPS オリジンの `/auth/discord/callback` に揃えます。
 
 ルートは `src/routes` に定義します。Vite または `pnpm generate-routes` が `src/routeTree.gen.ts` を生成します。
 

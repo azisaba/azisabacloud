@@ -54,17 +54,19 @@ Web API と操作ワーカーをクラスタ内で稼働させる。ブラウザ
 | `GET /servers/{id}/jvm-opts` | 管理権限を持つ利用者に保存済みの `{jvmOpts}` を返す。未設定時は空文字列 |
 | `PATCH /servers/{id}/jvm-opts` | 管理権限を持つ利用者が `{jvmOpts}` を保存する。空文字列で既定に戻す。操作実行中や削除中は `409` |
 | `POST /servers/{id}/start`、`POST /servers/{id}/stop` | 希望状態を更新し、StatefulSet の `scale` を変更する |
+| `POST /servers/{id}/restart` | 稼働中のサーバーを停止して Pod の終了を待ち、起動する。単一の操作として処理し、停止に失敗した場合は起動しない |
 | `DELETE /servers/{id}` | ゲーム、ファイル管理、専用 DB と関連データを削除する |
 | `GET /operations/{operationId}` | 操作種別、対象、状態、時刻、失敗理由を返す |
 | `GET /servers/{id}/logs` | 現存 Pod の直近ログと後続ログを SSE で返す。停止後や Pod 置換後の履歴は保証範囲外 |
 | `POST /servers/{id}/commands` | `command` を内部 RCON に送り、結果を返す。停止中は `409` |
 | `GET /servers/{id}/files?path=…` | ディレクトリ一覧またはファイル内容を返す |
-| `PUT /servers/{id}/files?path=…`、`DELETE /servers/{id}/files?path=…` | 相対パスでファイルの追加・上書き・削除を行う |
+| `POST /servers/{id}/files?path=…` | 既存フォルダの直下にフォルダを作る。`action=copy` または `action=move` と `destination` を指定すると、ファイルやフォルダをコピー・移動する。名前変更は同じ親フォルダへの移動。成功は `204`、宛先に同名の項目がある場合は `409` |
+| `PUT /servers/{id}/files?path=…`、`DELETE /servers/{id}/files?path=…` | 相対パスでファイルの追加・上書き・削除を行う。削除に `recursive=true` を指定するとフォルダの中身も削除する |
 | `GET /servers/{id}/databases` | SQL 枠・Redis 枠の状態を返す |
 | `POST /servers/{id}/databases/{slot}` | `sql` または `redis` を opt-in する。SQL は `engine` が必須。`image` は省略可 |
 | `GET /servers/{id}/databases/{slot}/connection` | 権限のある利用者に接続情報を返す |
 
-作成・起動・停止・削除・DB 払い出しは `202 Accepted` と `operationId` を返す。サーバー作成と DB opt-in は `Idempotency-Key`を要求し、同じユーザー・操作・キーの同一内容は同じ操作 ID を返す。内容が違えば `409`。常に同じ形式のエラー `{"code":"...","message":"..."}` を返す。入力不正は `400`、未認証は `401`、権限不足は `403`、対象が存在しない場合は `404`、操作競合は `409` とする。
+作成・起動・停止・再起動・削除・DB 払い出しは `202 Accepted` と `operationId` を返す。サーバー作成と DB opt-in は `Idempotency-Key`を要求し、同じユーザー・操作・キーの同一内容は同じ操作 ID を返す。内容が違えば `409`。常に同じ形式のエラー `{"code":"...","message":"..."}` を返す。入力不正は `400`、未認証は `401`、権限不足は `403`、対象が存在しない場合は `404`、操作競合は `409` とする。
 
 ## 7. 状態管理・ファイル操作・障害復旧
 

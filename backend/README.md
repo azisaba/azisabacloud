@@ -8,6 +8,7 @@ mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/001_auth.
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/002_servers.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/003_file_operations.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/004_database_storage.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/005_restart.sql
 pnpm typecheck
 pnpm start
 ```
@@ -66,6 +67,8 @@ pnpm generate-catalog --output catalog.next.json \
 
 バックエンドは `docker build -t <backend-image> .`、ファイル管理と Paper 初期化の補助イメージは `docker build -t <files-image> runtime` でビルドできます。Pod に Terraform が作成した ServiceAccount を指定し、ラベル `app.kubernetes.io/name: azisabacloud` を付けます。フロントエンドを同梱する場合は `/app/dist` にビルド成果物を配置します。
 
+既存環境でフォルダ作成・コピー・移動・再帰削除を利用するには、API とフロントエンドに加えてファイル管理の補助イメージも更新します。新規サーバー用にワーカーの `FILES_IMAGE` を新しいタグへ変更し、既存サーバーにも適用する場合は対応する `mc-<ID>-files` Deployment の `files` コンテナを同じイメージに更新します。
+
 | 環境変数 | 内容 |
 | --- | --- |
 | `MINECRAFT_NAMESPACE` | 新規サーバーの配置先。既定値は `minecraft-azisabacloud` |
@@ -106,6 +109,10 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 
 サーバー概要の `JVM_OPTS` は管理権限を持つ利用者が保存できます。変更は停止後の次回起動で反映されます。既存環境を更新する際は、ワーカーの ServiceAccount に対象 Namespace の `apps/statefulsets` への `patch` を許可してください。リポジトリの Terraform にはこの権限が含まれます。
 
+専用 MySQL・MariaDB の払い出し完了は、Kubernetes の readiness probe が TCP 3306 に接続できることで判定します。旧 probe のまま払い出しに失敗した SQL 枠は、新しいワーカーで再試行すると既存 StatefulSet の probe が更新されます。新しい Pod が Ready になってから払い出しを完了し、既存の PVC と接続情報を引き継ぎます。
+
+再起動 API を既存環境に追加する際は、`005_restart.sql` を適用し、すべてのワーカーを更新してから API を更新します。再起動は停止完了を待ってから起動する単一の操作として記録します。
+
 ### テスト用 kind にデプロイする
 
 以下は既存のローカルクラスタ `azisabacloud-local` 用の手順です。リポジトリのルートで実行します。更新対象は Namespace `azisabacloud-panel` の `azisabacloud-api` と `azisabacloud-worker` です。両方が起動時にカタログを検証するため、`src/config.ts` の変更は両方に配備します。
@@ -143,12 +150,12 @@ kubectl_local() {
      --dry-run=client -o yaml | kubectl_local apply -f -
    ```
 
-3. イメージをロードしたシェルで続けて実行します。API とワーカーの両方について、ローリング更新の完了を待ちます。
+3. イメージをロードしたシェルで続けて実行します。ワーカーのローリング更新が完了してから API を更新します。
 
    ```sh
    kubectl_local set image deployment/azisabacloud-worker worker="$image" &&
-     kubectl_local set image deployment/azisabacloud-api api="$image" &&
      kubectl_local rollout status deployment/azisabacloud-worker --timeout=120s &&
+     kubectl_local set image deployment/azisabacloud-api api="$image" &&
      kubectl_local rollout status deployment/azisabacloud-api --timeout=120s
    ```
 

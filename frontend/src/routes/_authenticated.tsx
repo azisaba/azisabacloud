@@ -4,32 +4,40 @@ import {
   Outlet,
   createFileRoute,
   redirect,
+  useMatch,
+  useMatches,
   useRouter,
 } from '@tanstack/react-router'
-import { Server } from 'lucide-react'
+import { ChevronDown, Menu, Server, X } from 'lucide-react'
 import { OperationBell, OperationProvider } from '#/components/operations'
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '#/components/ui/breadcrumb'
 import { Button } from '#/components/ui/button'
 import {
-  Sidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarTrigger,
-} from '#/components/ui/sidebar'
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '#/components/ui/collapsible'
 import {
-  api,
-  clearOperationStorage,
-  currentUser,
-  errorMessage,
-} from '#/lib/api'
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '#/components/ui/sheet'
+import { api, notifySessionEnded, sessionUser, errorMessage } from '#/lib/api'
+import type { Server as ServerRecord } from '#/lib/api'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ abortController }) => {
-    const user = await currentUser(abortController.signal)
+    const user = await sessionUser(abortController.signal)
     if (!user) throw redirect({ to: '/' })
     return { user }
   },
@@ -45,7 +53,6 @@ function AuthenticatedLayout() {
 
   useEffect(() => {
     function endSession() {
-      clearOperationStorage()
       setEnded(true)
       void router.navigate({ to: '/', replace: true, ignoreBlocker: true })
     }
@@ -59,7 +66,7 @@ function AuthenticatedLayout() {
     setFailure('')
     try {
       await api<void>('/auth/logout', { method: 'POST' })
-      window.dispatchEvent(new Event('azisabacloud:unauthorized'))
+      notifySessionEnded()
     } catch (error) {
       setFailure(errorMessage(error))
       setSigningOut(false)
@@ -70,50 +77,241 @@ function AuthenticatedLayout() {
 
   return (
     <OperationProvider userId={user.id} key={user.id}>
-      <SidebarProvider>
-        <Sidebar collapsible="offcanvas">
-          <SidebarContent>
-            <SidebarGroup>
-              <Link to="/servers" className="px-2 py-3 font-semibold">
-                AzisabaCloud
-              </Link>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton render={<Link to="/servers" />}>
-                    <Server />
-                    サーバー一覧
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroup>
-          </SidebarContent>
-        </Sidebar>
-        <SidebarInset>
-          <header className="flex min-h-14 items-center gap-3 border-b px-4">
-            <SidebarTrigger aria-label="ナビゲーション" />
-            <div className="ml-auto flex items-center gap-3">
-              <OperationBell />
-              <span className="text-sm">{user.username}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={signingOut}
-                onClick={() => void logout()}
-              >
-                ログアウト
-              </Button>
-            </div>
-          </header>
-          {failure && (
-            <p className="px-4 pt-3 text-destructive" role="alert">
-              {failure}
-            </p>
-          )}
-          <main className="min-w-0 p-4 sm:p-6">
-            <Outlet />
-          </main>
-        </SidebarInset>
-      </SidebarProvider>
+      <div className="flex min-h-svh flex-col">
+        <header className="flex min-h-14 items-center gap-3 border-b px-4">
+          <NavigationMenu />
+          <PageBreadcrumb />
+          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+            <OperationBell />
+            <span
+              className="max-w-20 truncate text-sm sm:max-w-40"
+              title={user.username}
+            >
+              {user.username}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={signingOut}
+              onClick={() => void logout()}
+            >
+              ログアウト
+            </Button>
+          </div>
+        </header>
+        {failure && (
+          <p className="px-4 pt-3 text-destructive" role="alert">
+            {failure}
+          </p>
+        )}
+        <main className="min-w-0 p-4 sm:p-6">
+          <Outlet />
+        </main>
+      </div>
     </OperationProvider>
+  )
+}
+
+const pageLabels = new Map([
+  ['/_authenticated/servers/new', 'サーバーを作成'],
+  ['/_authenticated/servers/$serverId/console', 'コンソール'],
+  ['/_authenticated/servers/$serverId/files', 'ファイル'],
+  ['/_authenticated/servers/$serverId/databases', '専用 DB'],
+])
+
+function PageBreadcrumb() {
+  const server = useMatch({
+    from: '/_authenticated/servers/$serverId',
+    shouldThrow: false,
+  })
+  const page = useMatches({ select: (matches) => matches.at(-1)?.routeId })
+  const leaf = page === undefined ? undefined : pageLabels.get(page)
+  const serverName = server?.loaderData?.name ?? 'サーバー詳細'
+
+  return (
+    <Breadcrumb aria-label="現在のページ" className="min-w-0 py-2">
+      <BreadcrumbList>
+        <BreadcrumbItem>
+          {server || leaf ? (
+            <BreadcrumbLink render={<Link to="/servers" />}>
+              サーバー一覧
+            </BreadcrumbLink>
+          ) : (
+            <BreadcrumbPage>サーバー一覧</BreadcrumbPage>
+          )}
+        </BreadcrumbItem>
+        {server && (
+          <>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem className="min-w-0 max-w-full">
+              {leaf ? (
+                <BreadcrumbLink
+                  className="truncate"
+                  title={serverName}
+                  render={
+                    <Link to="/servers/$serverId" params={server.params} />
+                  }
+                >
+                  {serverName}
+                </BreadcrumbLink>
+              ) : (
+                <BreadcrumbPage className="truncate" title={serverName}>
+                  {serverName}
+                </BreadcrumbPage>
+              )}
+            </BreadcrumbItem>
+          </>
+        )}
+        {leaf && (
+          <>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem>
+              <BreadcrumbPage>{leaf}</BreadcrumbPage>
+            </BreadcrumbItem>
+          </>
+        )}
+      </BreadcrumbList>
+    </Breadcrumb>
+  )
+}
+
+function NavigationMenu() {
+  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [servers, setServers] = useState<Array<ServerRecord>>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    if (!open || !expanded) return
+    const controller = new AbortController()
+    void api<Array<ServerRecord>>('/servers', {
+      signal: controller.signal,
+    }).then(
+      (result) => {
+        if (controller.signal.aborted) return
+        setServers(result)
+        setError('')
+      },
+      (failure: unknown) => {
+        if (!controller.signal.aborted) setError(errorMessage(failure))
+      },
+    )
+    return () => controller.abort()
+  }, [open, expanded, attempt])
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="ナビゲーションメニューを開く"
+          />
+        }
+      >
+        <Menu aria-hidden="true" />
+      </SheetTrigger>
+      <SheetContent
+        side="left"
+        showCloseButton={false}
+        className="w-72 max-w-[85vw]"
+      >
+        <SheetHeader className="flex-row items-center gap-3 border-b p-3">
+          <SheetClose
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="ナビゲーションメニューを閉じる"
+              />
+            }
+          >
+            <X aria-hidden="true" />
+          </SheetClose>
+          <SheetTitle>AzisabaCloud</SheetTitle>
+        </SheetHeader>
+        <nav
+          aria-label="メインナビゲーション"
+          className="min-h-0 flex-1 overflow-y-auto p-3"
+        >
+          <Collapsible open={expanded} onOpenChange={setExpanded}>
+            <div className="flex items-center gap-1">
+              <Link
+                to="/servers"
+                activeOptions={{ exact: true }}
+                onClick={() => setOpen(false)}
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-sm font-medium hover:bg-muted data-[status=active]:bg-muted"
+              >
+                <Server className="size-4" aria-hidden="true" />
+                サーバー一覧
+              </Link>
+              <CollapsibleTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={
+                      expanded ? 'サーバーを折りたたむ' : 'サーバーを展開する'
+                    }
+                  />
+                }
+              >
+                <ChevronDown
+                  aria-hidden="true"
+                  className={expanded ? 'rotate-180' : undefined}
+                />
+              </CollapsibleTrigger>
+            </div>
+            <CollapsibleContent className="mt-1 ml-5 border-l pl-2">
+              {error && (
+                <div className="px-3 py-2">
+                  <p role="alert" className="text-sm text-destructive">
+                    {error}
+                  </p>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setError('')
+                      setAttempt((value) => value + 1)
+                    }}
+                  >
+                    再試行
+                  </Button>
+                </div>
+              )}
+              {!servers && !error && (
+                <p role="status" className="px-3 py-2 text-muted-foreground">
+                  読み込み中…
+                </p>
+              )}
+              {servers?.length === 0 && !error && (
+                <p className="px-3 py-2 text-muted-foreground">
+                  サーバーがありません。
+                </p>
+              )}
+              {servers && servers.length > 0 && (
+                <ul className="space-y-1">
+                  {servers.map((server) => (
+                    <li key={server.id}>
+                      <Link
+                        to="/servers/$serverId"
+                        params={{ serverId: server.id }}
+                        onClick={() => setOpen(false)}
+                        className="block rounded-md px-3 py-2 text-sm wrap-anywhere hover:bg-muted data-[status=active]:bg-muted data-[status=active]:font-medium"
+                      >
+                        {server.name}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        </nav>
+      </SheetContent>
+    </Sheet>
   )
 }

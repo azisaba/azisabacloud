@@ -26,6 +26,19 @@ function readJvmOpts(value: unknown): string {
   return value.trim()
 }
 
+function readCustomServerJar(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) {
+    throw invalid('Invalid custom server JAR path')
+  }
+  const path = value.trim()
+  if (!path) return ''
+  if (!path.startsWith('/data/') || !path.endsWith('.jar')
+    || path.slice('/data/'.length).split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw invalid('Custom server JAR must be a .jar file under /data')
+  }
+  return path
+}
+
 function key(c: Context) {
   const value = c.req.header('Idempotency-Key')
   if (!value || !/^[!-~]{1,200}$/.test(value)) throw invalid('A valid Idempotency-Key is required')
@@ -96,13 +109,15 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
       throw invalid('Minecraft version and plan are required')
     }
     const jvmOpts = input.jvmOpts === undefined ? '' : readJvmOpts(input.jvmOpts)
+    const customServerJar = input.customServerJar === undefined ? '' : readCustomServerJar(input.customServerJar)
     const databases = input.databases === undefined ? {} : object(input.databases)
     const selections = Object.keys(databases).sort().map((value) => {
       const slot = parseSlot(value)
       return { slot, ...databaseInput(slot, databases[slot]) }
     })
-    const fingerprint = [name, input.minecraftVersion, input.planId, selections]
+    const fingerprint: unknown[] = [name, input.minecraftVersion, input.planId, selections]
     if (jvmOpts) fingerprint.push(jvmOpts)
+    if (customServerJar) fingerprint.push({ customServerJar })
     const operationId = await transaction(db, (conn) => idempotent(
       conn, user, 'create', key(c), JSON.stringify(fingerprint), async () => {
         const minecraft = catalog.minecraftVersions.find((entry) => entry.version === input.minecraftVersion)
@@ -116,7 +131,11 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
             configuration, desired_state, observed_state
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stopped', 'provisioning')
         `, [id, user, name, minecraft.version, placement.namespace, resource,
-          placement.velocityPrefix + id, JSON.stringify({ minecraft, plan, storageClass: placement.storageClass, ...(jvmOpts ? { jvmOpts } : {}) })])
+          placement.velocityPrefix + id, JSON.stringify({
+            minecraft, plan, storageClass: placement.storageClass,
+            ...(jvmOpts ? { jvmOpts } : {}),
+            ...(customServerJar ? { customServerJar } : {}),
+          })])
         await conn.query('INSERT INTO server_file_operations (server_id) VALUES (?)', [id])
         for (const selection of selections) await optIn(conn, id, selection.slot, selection, () => allowedImage(catalog, selection), databaseStorage)
         return enqueue(conn, user, id, 'create')
@@ -143,14 +162,35 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
     return c.json({ jvmOpts })
   })
 
-  for (const kind of ['start', 'stop', 'delete'] as const) {
+  app.get('/servers/:id/custom-server-jar', async (c) => {
+    const server = await authorize(db, c.get('user').id, c.req.param('id'), 'manage')
+    return c.json({ customServerJar: serverConfiguration(server).customServerJar ?? '' })
+  })
+
+  app.patch('/servers/:id/custom-server-jar', async (c) => {
+    const customServerJar = readCustomServerJar((await body(c)).customServerJar)
+    await transaction(db, async (conn) => {
+      const server = await authorize(conn, c.get('user').id, c.req.param('id'), 'manage', true)
+      await ensureIdle(conn, server, 'settings')
+      const configuration = serverConfiguration(server)
+      if (customServerJar) configuration.customServerJar = customServerJar
+      else delete configuration.customServerJar
+      await conn.query('UPDATE servers SET configuration = ? WHERE id = ?', [JSON.stringify(configuration), server.id])
+    })
+    return c.json({ customServerJar })
+  })
+
+  for (const kind of ['start', 'stop', 'restart', 'delete'] as const) {
     app.on(kind === 'delete' ? 'DELETE' : 'POST', kind === 'delete' ? '/servers/:id' : '/servers/:id/' + kind, async (c) => {
       const operationId = await transaction(db, async (conn) => {
         const user = c.get('user').id
         const server = await authorize(conn, user, c.req.param('id') ?? '', 'manage', true)
         await ensureIdle(conn, server, kind)
-        const desired = { start: 'running', stop: 'stopped', delete: 'deleting' }[kind]
-        const observed = { start: 'starting', stop: 'stopping', delete: 'deleting' }[kind]
+        if (kind === 'restart' && (server.desired_state !== 'running' || server.observed_state !== 'running')) {
+          throw new ApiError(409, 'server_state_conflict', 'Minecraft is not running')
+        }
+        const desired = { start: 'running', stop: 'stopped', restart: 'running', delete: 'deleting' }[kind]
+        const observed = { start: 'starting', stop: 'stopping', restart: 'stopping', delete: 'deleting' }[kind]
         await conn.query('UPDATE servers SET desired_state = ?, observed_state = ? WHERE id = ?', [desired, observed, server.id])
         return enqueue(conn, user, server.id, kind)
       })

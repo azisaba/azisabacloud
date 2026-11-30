@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import { OperationFailure } from './worker.ts'
 
 const account = '/var/run/secrets/kubernetes.io/serviceaccount'
+export const sqlReadinessProbe = { tcpSocket: { port: 3306 }, periodSeconds: 5 }
 export interface Resource {
   apiVersion: string
   kind: string
@@ -13,10 +14,14 @@ export interface Resource {
     annotations?: Record<string, string>
     deletionTimestamp?: string
     resourceVersion?: string
+    generation?: number
   }
   spec?: Record<string, unknown>
   status?: {
     readyReplicas?: number
+    observedGeneration?: number
+    currentRevision?: string
+    updateRevision?: string
     conditions?: { type: string; status: string }[]
     containerStatuses?: ContainerStatus[]
     initContainerStatuses?: ContainerStatus[]
@@ -131,7 +136,9 @@ export class Kubernetes {
     })
   }
 
-  async updateGameJvmOpts(namespace: string, name: string, owner: string, value: string | undefined) {
+  async updateGameEnvironment(
+    namespace: string, name: string, owner: string, variables: ReadonlyArray<readonly [string, string | undefined]>,
+  ) {
     const statefulSet = await this.get(namespace, 'statefulsets', name)
     if (!statefulSet) throw new OperationFailure('StatefulSet is missing')
     this.verify(statefulSet, owner)
@@ -139,18 +146,37 @@ export class Kubernetes {
       { spec?: { containers?: { name: string; env?: { name: string; value?: string; valueFrom?: unknown }[] }[] } } | undefined
     const game = template?.spec?.containers?.find(container => container.name === 'minecraft')
     if (!game) throw new OperationFailure('Minecraft container is missing')
-    const current = game.env?.find(variable => variable.name === 'JVM_OPTS')
-    if ((!current && value === undefined) || (current && current.value === value && current.valueFrom === undefined)) return
+    const envPatch = variables.flatMap<{ name: string; $patch?: 'delete'; value?: string; valueFrom?: null }>(([name, value]) => {
+      const current = game.env?.find(variable => variable.name === name)
+      if (value === undefined) return current ? [{ name, $patch: 'delete' }] : []
+      if (current?.value === value && current.valueFrom === undefined) return []
+      return [{ name, value, valueFrom: null }]
+    })
+    if (!envPatch.length) return
     if (statefulSet.spec?.replicas !== 0) {
-      throw new OperationFailure('Stop Minecraft before applying the saved JVM arguments')
+      throw new OperationFailure('Stop Minecraft before applying the saved server settings')
     }
 
-    const envPatch = value === undefined
-      ? { name: 'JVM_OPTS', $patch: 'delete' }
-      : { name: 'JVM_OPTS', value, valueFrom: null }
-    await this.json(this.path(namespace, 'statefulsets', name), 'PATCH', 'update JVM options', {
+    await this.json(this.path(namespace, 'statefulsets', name), 'PATCH', 'update Minecraft environment', {
       metadata: { resourceVersion: statefulSet.metadata.resourceVersion },
-      spec: { template: { spec: { containers: [{ name: 'minecraft', env: [envPatch] }] } } },
+      spec: { template: { spec: { containers: [{ name: 'minecraft', env: envPatch }] } } },
+    }, 'application/strategic-merge-patch+json')
+  }
+
+  async ensureSqlReadiness(namespace: string, statefulSet: Resource, owner: string) {
+    this.verify(statefulSet, owner)
+    const template = statefulSet.spec?.template as
+      { spec?: { containers?: { name: string; readinessProbe?: { tcpSocket?: { port: number | string } } }[] } } | undefined
+    const database = template?.spec?.containers?.find(container => container.name === 'database')
+    if (!database) throw new OperationFailure('Database container is missing')
+    if (database.readinessProbe?.tcpSocket?.port === sqlReadinessProbe.tcpSocket.port) return
+
+    await this.json(this.path(namespace, 'statefulsets', statefulSet.metadata.name), 'PATCH', 'update SQL readiness probe', {
+      metadata: { resourceVersion: statefulSet.metadata.resourceVersion },
+      spec: { template: { spec: { containers: [{
+        name: 'database',
+        readinessProbe: { ...sqlReadinessProbe, $patch: 'replace' },
+      }] } } },
     }, 'application/strategic-merge-patch+json')
   }
 

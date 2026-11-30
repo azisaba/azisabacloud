@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { api, errorMessage } from '#/lib/api'
 import type { Catalog, DatabaseSelection, DatabaseSlot } from '#/lib/api'
 import { Button } from '#/components/ui/button'
@@ -28,6 +28,7 @@ function NewServer() {
   const [version, setVersion] = useState('')
   const [planId, setPlanId] = useState('')
   const [jvmOpts, setJvmOpts] = useState('')
+  const [customServerJar, setCustomServerJar] = useState('')
   const [databases, setDatabases] = useState<
     Partial<Record<DatabaseSlot, DatabaseSelection>>
   >({})
@@ -69,6 +70,9 @@ function NewServer() {
         name: trimmed,
         minecraftVersion: version,
         planId,
+        ...(customServerJar.trim()
+          ? { customServerJar: customServerJar.trim() }
+          : {}),
         ...(jvmOpts.trim() ? { jvmOpts: jvmOpts.trim() } : {}),
         ...(Object.keys(selected).length ? { databases: selected } : {}),
       })
@@ -82,9 +86,6 @@ function NewServer() {
 
   return (
     <section className="max-w-2xl space-y-4">
-      <Link to="/servers" className="text-sm text-muted-foreground underline">
-        サーバー一覧
-      </Link>
       <h1 className="text-2xl font-semibold">サーバーを作成</h1>
       <form
         onSubmit={(event) => void submit(event)}
@@ -132,18 +133,33 @@ function NewServer() {
             </select>
           </label>
           <label className="block space-y-1 text-sm">
-          <span>JVM_OPTS（任意）</span>
-          <Input
-            maxLength={4096}
-            value={jvmOpts}
-            onChange={(event) => setJvmOpts(event.target.value)}
-            placeholder="-XX:+UseG1GC"
-          />
-          <span className="block text-muted-foreground">
-            作成するサーバーの JVM 引数を1行で指定します。空欄の場合は既定の設定を使います。
-          </span>
-        </label>
-        {(['sql', 'redis'] as const).map((slot) => {
+            <span>カスタムサーバー JAR の絶対パス（任意）</span>
+            <Input
+              maxLength={1024}
+              placeholder="/data/server.jar"
+              value={customServerJar}
+              onChange={(event) => setCustomServerJar(event.target.value)}
+            />
+            <span className="block text-muted-foreground">
+              /data/ から始まる絶対パスを指定してください。
+              初回起動前に指定のパスへ JAR
+              をアップロードしてください。空欄の場合は Paper を使用します。
+            </span>
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>JVM_OPTS（任意）</span>
+            <Input
+              maxLength={4096}
+              value={jvmOpts}
+              onChange={(event) => setJvmOpts(event.target.value)}
+              placeholder="-XX:+UseG1GC"
+            />
+            <span className="block text-muted-foreground">
+              作成するサーバーの JVM
+              引数を1行で指定します。空欄の場合は既定の設定を使います。
+            </span>
+          </label>
+          {(['sql', 'redis'] as const).map((slot) => {
             const selection = databases[slot]
             return (
               <section key={slot} className="space-y-3 rounded-md border p-3">

@@ -5,6 +5,7 @@ import {
   createFileRoute,
   useRouter,
 } from '@tanstack/react-router'
+import { ServerActionProvider } from '#/components/server-actions'
 import { api } from '#/lib/api'
 import type { Server } from '#/lib/api'
 
@@ -26,9 +27,6 @@ function ServerLayout() {
 
   return (
     <section className="space-y-5">
-      <Link to="/servers" className="text-sm text-muted-foreground underline">
-        サーバー一覧
-      </Link>
       <h1 className="break-all text-2xl font-semibold">{server.name}</h1>
       <nav
         aria-label="サーバー管理"
@@ -65,7 +63,9 @@ function ServerLayout() {
           ファイル
         </Link>
       </nav>
-      <Outlet />
+      <ServerActionProvider key={server.id} server={server}>
+        <Outlet />
+      </ServerActionProvider>
     </section>
   )
 }

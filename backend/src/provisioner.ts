@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Kubernetes, type Resource } from './kubernetes.ts'
+import { Kubernetes, sqlReadinessProbe, type Resource } from './kubernetes.ts'
 import { serverConfiguration, type DatabaseSlot, type Server } from './server-store.ts'
 import { OperationFailure, type Provisioner } from './worker.ts'
 
@@ -97,9 +97,17 @@ export class ClusterProvisioner implements Provisioner {
 
   async game(server: Server, running: boolean) {
     const { namespace, id, resource_name: name } = server
-    const { minecraft, plan, storageClass, jvmOpts } = serverConfiguration(server)
+    const { minecraft, plan, storageClass, jvmOpts, customServerJar } = serverConfiguration(server)
+    const gameSettings = {
+      TYPE: customServerJar ? 'CUSTOM' : 'PAPER',
+      CUSTOM_SERVER: customServerJar,
+      PAPER_BUILD: customServerJar ? undefined : String(minecraft.paperBuild),
+      PAPER_DOWNLOAD_URL: customServerJar ? undefined : minecraft.paperDownloadUrl,
+      JVM_OPTS: jvmOpts,
+    }
     // Double dollar signs to keep Kubernetes from expanding $(VAR) references.
-    const jvmEnv = jvmOpts ? jvmOpts.replaceAll('$', () => '$$') : undefined
+    const gameEnv = Object.entries(gameSettings).map(([name, value]) =>
+      [name, value?.replaceAll('$', () => '$$')] as const)
     const files = name + '-files'
     const data = name + '-data'
     await this.policy(server, 'game', [
@@ -159,10 +167,8 @@ export class ClusterProvisioner implements Provisioner {
           }],
           containers: [{
             name: 'minecraft', image: 'itzg/minecraft-server:' + minecraft.imageTag,
-            env: [env('EULA', 'TRUE'), env('TYPE', 'PAPER'), env('VERSION', minecraft.version),
-              env('PAPER_BUILD', String(minecraft.paperBuild)), env('ONLINE_MODE', 'FALSE'),
-              ...(minecraft.paperDownloadUrl ? [env('PAPER_DOWNLOAD_URL', minecraft.paperDownloadUrl)] : []),
-              ...(jvmEnv ? [env('JVM_OPTS', jvmEnv)] : []),
+            env: [env('EULA', 'TRUE'), env('VERSION', minecraft.version), env('ONLINE_MODE', 'FALSE'),
+              ...gameEnv.flatMap(([name, value]) => value === undefined ? [] : [env(name, value)]),
               env('ENABLE_RCON', 'TRUE'), env('INIT_MEMORY', '256M'), env('MAX_MEMORY', '75%'),
               env('OVERRIDE_SERVER_PROPERTIES', 'TRUE'), env('SKIP_DOWNLOAD_DEFAULTS', 'TRUE'),
               secretEnv('RCON_PASSWORD', name)],
@@ -178,7 +184,7 @@ export class ClusterProvisioner implements Provisioner {
       const deployment = await this.kube.get(namespace, 'deployments', files)
       return !!deployment && this.kube.verify(deployment, id).status?.readyReplicas === 1
     }, 'File service did not become ready')
-    if (running) await this.kube.updateGameJvmOpts(namespace, name, id, jvmEnv)
+    if (running) await this.kube.updateGameEnvironment(namespace, name, id, gameEnv)
     await this.setGameScale(server, running)
   }
 
@@ -230,9 +236,6 @@ export class ClusterProvisioner implements Provisioner {
     const redis = slot.engine === 'redis'
     const mountPath = redis ? '/data' : '/var/lib/mysql'
     const port = redis ? 6379 : 3306
-    const authenticatedProbe = redis
-      ? 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli ping | grep -qx PONG'
-      : (slot.engine === 'mariadb' ? 'mariadb' : 'mysql') + ' --protocol=tcp -h 127.0.0.1 -u cloud -D cloud -e "SELECT 1"'
     await this.policy(server, slot.slot, [{
       from: [{ podSelector: { matchLabels: labels(server, 'game') } }, ...this.config.databaseAdminPeers],
       ports: [{ protocol: 'TCP', port }],
@@ -241,7 +244,7 @@ export class ClusterProvisioner implements Provisioner {
     await this.kube.ensure(namespace, 'persistentvolumeclaims',
       pvc(name, server, slot.slot, slot.storage_class ?? this.config.dbStorageClass, slot.storage_size ?? this.config.dbStorage, 'ReadWriteOnce'), id)
     await this.kube.ensure(namespace, 'services', service(name, server, slot.slot, port, 'database'), id)
-    await this.kube.ensure(namespace, 'statefulsets', resource('apps/v1', 'StatefulSet', name, server, slot.slot, {
+    const statefulSet = await this.kube.ensure(namespace, 'statefulsets', resource('apps/v1', 'StatefulSet', name, server, slot.slot, {
       serviceName: name, replicas: 1, selector: { matchLabels: labels(server, slot.slot) },
       template: {
         metadata: { labels: labels(server, slot.slot) },
@@ -257,14 +260,23 @@ export class ClusterProvisioner implements Provisioner {
             ...(redis ? { command: ['sh', '-ec'], args: ['exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$DB_PASSWORD"'] } : {}),
             ports: [{ name: 'database', containerPort: port }],
             volumeMounts: [{ name: 'data', mountPath }],
-            readinessProbe: { exec: { command: ['sh', '-ec', authenticatedProbe] }, periodSeconds: 5 },
+            readinessProbe: redis
+              ? { exec: { command: ['sh', '-ec', 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli ping | grep -qx PONG'] }, periodSeconds: 5 }
+              : sqlReadinessProbe,
           }],
         },
       },
     }), id)
+    if (!redis && statefulSet) await this.kube.ensureSqlReadiness(namespace, statefulSet, id)
     await this.wait(async () => {
       const workload = await this.kube.get(namespace, 'statefulsets', name)
-      return !!workload && this.kube.verify(workload, id).status?.readyReplicas === 1
+      if (!workload) return false
+      const { metadata, status } = this.kube.verify(workload, id)
+      if (status?.readyReplicas !== 1) return false
+      return redis || (
+        !!status.updateRevision && status.currentRevision === status.updateRevision
+        && (status.observedGeneration ?? 0) >= (metadata.generation ?? 1)
+      )
     }, 'Database did not become ready')
   }
 

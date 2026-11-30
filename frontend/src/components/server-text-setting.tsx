@@ -4,14 +4,17 @@ import { ApiError, api, errorMessage } from '#/lib/api'
 import { Button } from '#/components/ui/button'
 import { Input } from '#/components/ui/input'
 
-export function JvmOptions({
+export function ServerTextSetting({
   serverId,
   disabled,
+  setting,
 }: {
   serverId: string
   disabled: boolean
+  setting: 'jvmOpts' | 'customServerJar'
 }) {
-  const path = `/servers/${serverId}/jvm-opts`
+  const custom = setting === 'customServerJar'
+  const path = `/servers/${serverId}/${custom ? 'custom-server-jar' : 'jvm-opts'}`
   const [saved, setSaved] = useState<string>()
   const [value, setValue] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -20,23 +23,34 @@ export function JvmOptions({
   const [failure, setFailure] = useState('')
   const [message, setMessage] = useState('')
 
+  function settingError(error: unknown) {
+    if (
+      error instanceof ApiError &&
+      error.status === 404 &&
+      error.message === 'Route not found'
+    ) {
+      return '接続先のバックエンドに設定 API がありません。バックエンドを更新してから再試行してください。'
+    }
+    return errorMessage(error)
+  }
+
   useEffect(() => {
     const controller = new AbortController()
-    void api<{ jvmOpts: string }>(path, { signal: controller.signal }).then(
-      ({ jvmOpts }) => {
+    void api<Record<string, string>>(path, { signal: controller.signal }).then(
+      (result) => {
         if (controller.signal.aborted) return
-        setSaved(jvmOpts)
-        setValue(jvmOpts)
+        setSaved(result[setting])
+        setValue(result[setting])
       },
       (error: unknown) => {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 403)
           setForbidden(true)
-        else setFailure(errorMessage(error))
+        else setFailure(settingError(error))
       },
     )
     return () => controller.abort()
-  }, [path, attempt])
+  }, [path, attempt, setting])
 
   async function save(event: FormEvent) {
     event.preventDefault()
@@ -46,16 +60,16 @@ export function JvmOptions({
     setFailure('')
     setMessage('')
     try {
-      const { jvmOpts } = await api<{ jvmOpts: string }>(path, {
+      const result = await api<Record<string, string>>(path, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jvmOpts: value }),
+        body: JSON.stringify({ [setting]: value }),
       })
-      setSaved(jvmOpts)
-      setValue(jvmOpts)
+      setSaved(result[setting])
+      setValue(result[setting])
       setMessage('保存しました。次回起動時に反映されます。')
     } catch (error) {
-      setFailure(errorMessage(error))
+      setFailure(settingError(error))
     } finally {
       setSaving(false)
     }
@@ -64,14 +78,17 @@ export function JvmOptions({
   if (forbidden) return null
   return (
     <section className="space-y-3 rounded-lg border p-4">
-      <h2 className="font-semibold">JVM 引数</h2>
+      <h2 className="font-semibold">
+        {custom ? 'カスタムサーバー JAR' : 'JVM 引数'}
+      </h2>
       {saved !== undefined ? (
         <form className="space-y-3" onSubmit={(event) => void save(event)}>
           <label className="block space-y-1 text-sm">
-            <span>JVM_OPTS</span>
+            <span>{custom ? 'JAR の絶対パス' : 'JVM_OPTS'}</span>
             <Input
               value={value}
-              maxLength={4096}
+              maxLength={custom ? 1024 : 4096}
+              placeholder={custom ? '/data/server.jar' : undefined}
               disabled={disabled || saving}
               onChange={(event) => {
                 setValue(event.target.value)
@@ -79,7 +96,9 @@ export function JvmOptions({
               }}
             />
             <span className="block text-muted-foreground">
-              次回起動時に反映します。空欄で既定値に戻します。
+              {custom
+                ? 'アップロード済みの JAR を /data/ から始まる絶対パスで指定してください。次回起動時に反映します。空欄で Paper に戻します。'
+                : '次回起動時に反映します。空欄で既定値に戻します。'}
             </span>
           </label>
           <Button

@@ -1,66 +1,15 @@
-import { useRef, useState } from 'react'
-import { createFileRoute, getRouteApi, useRouter } from '@tanstack/react-router'
-import { JvmOptions } from '#/components/jvm-options'
-import { Button } from '#/components/ui/button'
-import { useOperations } from '#/components/operations'
+import { createFileRoute } from '@tanstack/react-router'
+import { ServerTextSetting } from '#/components/server-text-setting'
+import { ServerActions, useServerActions } from '#/components/server-actions'
+import { VelocityName } from '#/components/velocity-name'
 import { serverStateLabels } from '#/lib/server-state'
-import { api, errorMessage } from '#/lib/api'
 
 export const Route = createFileRoute('/_authenticated/servers/$serverId/')({
   component: Overview,
 })
 
-const detail = getRouteApi('/_authenticated/servers/$serverId')
-
 function Overview() {
-  const server = detail.useLoaderData()
-  const router = useRouter()
-  const { track, entries } = useOperations()
-  const [sending, setSending] = useState(false)
-  const [message, setMessage] = useState('')
-  const dialog = useRef<HTMLDialogElement>(null)
-  const busy =
-    sending ||
-    entries.some(
-      (entry) =>
-        entry.serverId === server.id &&
-        ['pending', 'running'].includes(entry.state),
-    )
-  const transition = [
-    'provisioning',
-    'starting',
-    'stopping',
-    'deleting',
-  ].includes(server.observedState)
-
-  async function change(kind: 'start' | 'stop' | 'delete') {
-    setSending(true)
-    setMessage('')
-    try {
-      const base = `/servers/${server.id}`
-      const { operationId } = await api<{ operationId: string }>(
-        kind === 'delete' ? base : `${base}/${kind}`,
-        {
-          method: kind === 'delete' ? 'DELETE' : 'POST',
-        },
-      )
-      track({ id: operationId, kind, name: server.name, serverId: server.id })
-    } catch (error) {
-      setMessage(errorMessage(error))
-    } finally {
-      await router.invalidate()
-      setSending(false)
-    }
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(server.velocityName)
-      setMessage('Velocity 登録名をコピーしました。')
-    } catch {
-      setMessage('コピーできませんでした。')
-    }
-  }
+  const { server, locked } = useServerActions()
 
   return (
     <div className="space-y-5">
@@ -80,89 +29,23 @@ function Overview() {
         <div>
           <dt className="text-sm text-muted-foreground">Velocity 登録名</dt>
           <dd className="break-all">
-            <code>{server.velocityName}</code>{' '}
-            <Button size="sm" variant="ghost" onClick={() => void copy()}>
-              コピー
-            </Button>
+            <VelocityName name={server.velocityName} />
           </dd>
         </div>
       </dl>
-      <JvmOptions
-        key={server.id}
+      <ServerTextSetting
+        key={server.id + '/jar'}
         serverId={server.id}
-        disabled={busy || transition || server.desiredState === 'deleting'}
+        disabled={locked}
+        setting="customServerJar"
       />
-      <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={
-            busy ||
-            transition ||
-            server.desiredState === 'deleting' ||
-            !(
-              server.observedState === 'stopped' ||
-              (server.observedState === 'error' &&
-                server.desiredState === 'running')
-            )
-          }
-          onClick={() => void change('start')}
-        >
-          起動
-        </Button>
-        <Button
-          variant="outline"
-          disabled={
-            busy ||
-            transition ||
-            server.desiredState === 'deleting' ||
-            !(
-              server.observedState === 'running' ||
-              server.observedState === 'error'
-            )
-          }
-          onClick={() => void change('stop')}
-        >
-          停止
-        </Button>
-        <Button
-          variant="destructive"
-          disabled={busy || transition}
-          onClick={() => dialog.current?.showModal()}
-        >
-          削除
-        </Button>
-      </div>
-      {sending && <p role="status">送信中…</p>}
-      {message && <p role="status">{message}</p>}
-      <dialog
-        ref={dialog}
-        aria-labelledby="delete-title"
-        className="m-auto w-sm max-w-[calc(100%-2rem)] rounded-lg border bg-card p-5 text-card-foreground backdrop:bg-black/50"
-      >
-        <h2 id="delete-title" className="text-lg font-semibold">
-          サーバーを削除
-        </h2>
-        <p className="my-4 break-all">
-          「{server.name}」のゲームファイルと専用 DB のデータも削除されます。
-        </p>
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="outline"
-            onClick={() => dialog.current?.close()}
-            autoFocus
-          >
-            キャンセル
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              dialog.current?.close()
-              void change('delete')
-            }}
-          >
-            削除する
-          </Button>
-        </div>
-      </dialog>
+      <ServerTextSetting
+        key={server.id + '/jvm'}
+        serverId={server.id}
+        disabled={locked}
+        setting="jvmOpts"
+      />
+      <ServerActions showDelete />
     </div>
   )
 }

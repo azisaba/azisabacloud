@@ -5,7 +5,7 @@ import { ApiError } from './errors.ts'
 
 export type Engine = keyof Catalog['databases']
 export type Slot = 'sql' | 'redis'
-export type Kind = 'create' | 'start' | 'stop' | 'delete' | 'database'
+export type Kind = 'create' | 'start' | 'stop' | 'delete' | 'database' | 'restart'
 export type Permission = 'read' | 'manage' | 'logs' | 'files' | 'commands' | 'database_connection'
 
 export interface Server {
@@ -27,6 +27,7 @@ export interface ServerConfiguration {
   plan: Catalog['plans'][number]
   storageClass: string
   jvmOpts?: string
+  customServerJar?: string
 }
 
 export function serverConfiguration(server: Server): ServerConfiguration {

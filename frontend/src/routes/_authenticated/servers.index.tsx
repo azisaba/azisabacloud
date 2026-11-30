@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Link, useRouter, createFileRoute } from '@tanstack/react-router'
+import { VelocityName } from '#/components/velocity-name'
 import { buttonVariants } from '#/components/ui/button'
 import { serverStateLabels } from '#/lib/server-state'
 import { api } from '#/lib/api'
@@ -42,7 +43,7 @@ function ServerList() {
               <p className="text-sm text-muted-foreground">
                 {server.minecraftVersion} ·{' '}
                 {serverStateLabels[server.observedState]} ·{' '}
-                {server.velocityName}
+                <VelocityName name={server.velocityName} />
               </p>
             </li>
           ))}

@@ -44,6 +44,7 @@ const labels = {
   create: '作成',
   start: '起動',
   stop: '停止',
+  restart: '再起動',
   delete: '削除',
   database: 'DB 有効化',
 }
@@ -230,19 +231,20 @@ export function OperationBell() {
   const { entries } = useOperations()
   const mobile = useIsMobile()
   const [open, setOpen] = useState(false)
-  const count = entries.filter(pending).length
+  const hasPending = entries.some(pending)
   const trigger = (
     <Button
       variant="ghost"
       size="icon"
-      aria-label={`操作通知、処理中 ${count} 件`}
+      aria-label={hasPending ? '操作通知、処理中' : '操作通知'}
       className="relative"
     >
-      <Bell />
-      {count > 0 && (
-        <span className="absolute -top-1 -right-1 rounded-full bg-primary px-1 text-[10px] text-primary-foreground">
-          {count}
-        </span>
+      <Bell aria-hidden="true" />
+      {hasPending && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full border-2 border-primary/25 border-t-primary motion-safe:animate-spin"
+        />
       )}
     </Button>
   )

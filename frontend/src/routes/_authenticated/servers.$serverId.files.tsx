@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   createFileRoute,
   getRouteApi,
@@ -6,14 +6,47 @@ import {
   useBlocker,
 } from '@tanstack/react-router'
 import { ApiError, api, errorMessage, request } from '#/lib/api'
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '#/components/ui/breadcrumb'
 import { Button } from '#/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '#/components/ui/dropdown-menu'
 import { Input } from '#/components/ui/input'
-import { Folder, File } from 'lucide-react'
+import { Folder, File, Ellipsis } from 'lucide-react'
 
 type Entry = { name: string; type: 'directory' | 'file'; size: number }
+const fileNameOrder = new Intl.Collator('en', { sensitivity: 'base' })
 type Directory = { type: 'directory'; entries: Array<Entry> }
 type Editor = { path: string; original: string; text: string; bom: boolean }
-type Confirm = { title: string; name: string; run: () => Promise<void> }
+type Confirm = {
+  title: string
+  name: string
+  description?: string
+  run: () => Promise<void>
+}
+const transferLabels = { rename: '名前を変更', copy: 'コピー', move: '移動' }
+type TransferKind = keyof typeof transferLabels
+type Transfer = { entry: Entry; kind: TransferKind; destination: string }
+
+function validPathSegment(name: string) {
+  return (
+    Boolean(name.trim()) &&
+    name !== '.' &&
+    name !== '..' &&
+    !/[/\\]/.test(name) &&
+    !Array.from(name).some((char) => char.charCodeAt(0) < 32)
+  )
+}
 
 export const Route = createFileRoute('/_authenticated/servers/$serverId/files')(
   {
@@ -40,6 +73,8 @@ function FilePage() {
 }
 
 function fileError(error: unknown) {
+  if (error instanceof ApiError && error.code === 'path_exists')
+    return '同じ名前のファイルまたはフォルダが既にあります。'
   if (error instanceof ApiError && error.status === 413)
     return 'ファイルが転送サイズの上限を超えています。'
   return errorMessage(error)
@@ -54,15 +89,20 @@ function Files({
   path: string
   deleting: boolean
 }) {
+  const [pluginPresets, setPluginPresets] = useState<Array<string>>([])
   const [entries, setEntries] = useState<Array<Entry>>()
   const [attempt, setAttempt] = useState(0)
   const [listingError, setListingError] = useState('')
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
+  const [newFolder, setNewFolder] = useState<string | null>(null)
   const [editor, setEditor] = useState<Editor>()
   const [confirm, setConfirm] = useState<Confirm>()
   const dialog = useRef<HTMLDialogElement>(null)
+  const transferDialog = useRef<HTMLDialogElement>(null)
+  const [transfer, setTransfer] = useState<Transfer>()
+  const [transferError, setTransferError] = useState('')
   const uploadInput = useRef<HTMLInputElement>(null)
   const dirty = editor !== undefined && editor.text !== editor.original
   const parts = path ? path.split('/') : []
@@ -73,10 +113,36 @@ function Files({
     enableBeforeUnload: dirty,
   })
 
-  function url(targetPath: string) {
-    return `/servers/${serverId}/files?${new URLSearchParams({ path: targetPath })}`
+  function url(targetPath: string, options?: Record<string, string>) {
+    return `/servers/${serverId}/files?${new URLSearchParams({ path: targetPath, ...options })}`
   }
   const listingUrl = url(path)
+
+  useEffect(() => {
+    if (path && path !== 'plugins') return
+    const controller = new AbortController()
+    void api<Array<string>>(`/servers/${serverId}/plugin-presets`, {
+      signal: controller.signal,
+    }).then(
+      (presets) => {
+        if (!controller.signal.aborted) setPluginPresets(presets)
+      },
+      () => {},
+    )
+    return () => controller.abort()
+  }, [path, serverId])
+
+  async function installPlugin(name: string) {
+    await perform(async () => {
+      await api<void>(url(name, { action: 'install-plugin' }), {
+        method: 'POST',
+      })
+      setMessage(
+        `${name} を plugins フォルダに追加しました。次回起動時に読み込まれます。`,
+      )
+      refresh()
+    })
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -99,7 +165,13 @@ function Files({
         }
         const directory: Directory = await response.json()
         if (controller.signal.aborted) return
-        setEntries(directory.entries)
+        setEntries(
+          directory.entries.sort((left, right) => {
+            if (left.type !== right.type)
+              return left.type === 'directory' ? -1 : 1
+            return fileNameOrder.compare(left.name, right.name)
+          }),
+        )
         setListingError('')
       } catch (error) {
         if (controller.signal.aborted) return
@@ -150,6 +222,89 @@ function Files({
   function ask(action: Confirm) {
     setConfirm(action)
     dialog.current?.showModal()
+  }
+
+  async function createFolder(name: string) {
+    const folder = name.trim()
+    if (!validPathSegment(folder)) {
+      setFailure('フォルダ名には単一の名前を指定してください。')
+      return
+    }
+    await perform(async () => {
+      await api<void>(url(relative(folder)), { method: 'POST' })
+      setNewFolder(null)
+      setMessage('フォルダを作成しました。')
+      refresh()
+    })
+  }
+
+  function chooseTransfer(entry: Entry, kind: TransferKind) {
+    setTransfer({
+      entry,
+      kind,
+      destination: kind === 'rename' ? entry.name : '',
+    })
+    setTransferError('')
+    transferDialog.current?.showModal()
+  }
+
+  async function submitTransfer(current: Transfer) {
+    const { kind, entry } = current
+    const source = relative(entry.name)
+    const segments =
+      kind === 'rename' ? [current.destination] : current.destination.split('/')
+    if (!segments.every(validPathSegment)) {
+      setTransferError(
+        kind === 'rename'
+          ? '新しい名前を1つ入力してください。'
+          : 'ルートからの相対パスを入力してください。',
+      )
+      return
+    }
+    const destination =
+      kind === 'rename' ? relative(segments[0]) : segments.join('/')
+    if (destination === source || destination.startsWith(source + '/')) {
+      setTransferError(
+        '移動先・コピー先には、元の項目やその配下を指定できません。',
+      )
+      return
+    }
+
+    setBusy(true)
+    setTransferError('')
+    setFailure('')
+    setMessage('')
+    try {
+      await api<void>(
+        url(source, { action: kind === 'copy' ? 'copy' : 'move', destination }),
+        { method: 'POST' },
+      )
+      if (kind !== 'copy') {
+        setEditor((currentEditor) => {
+          if (
+            !currentEditor ||
+            (currentEditor.path !== source &&
+              !currentEditor.path.startsWith(source + '/'))
+          )
+            return currentEditor
+          return {
+            ...currentEditor,
+            path: destination + currentEditor.path.slice(source.length),
+          }
+        })
+      }
+      transferDialog.current?.close()
+      setMessage(
+        kind === 'rename'
+          ? '名前を変更しました。'
+          : `${transferLabels[kind]}しました。`,
+      )
+      refresh()
+    } catch (error) {
+      setTransferError(fileError(error))
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function upload(file: globalThis.File) {
@@ -242,36 +397,64 @@ function Files({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <nav
-          aria-label="ファイルの場所"
-          className="flex flex-wrap gap-2 break-all text-sm"
-        >
-          <Link
-            to="/servers/$serverId/files"
-            params={{ serverId }}
-            search={{ path: '' }}
-            className="underline"
-          >
-            ルート
-          </Link>
-          {parts.map((name, index) => {
-            const prefix = parts.slice(0, index + 1).join('/')
-            return (
-              <span key={prefix}>
-                /{' '}
-                <Link
-                  to="/servers/$serverId/files"
-                  params={{ serverId }}
-                  search={{ path: prefix }}
-                  className="underline"
+        <Breadcrumb aria-label="ファイルの場所" className="min-w-0">
+          <BreadcrumbList className="break-all">
+            <BreadcrumbItem>
+              {parts.length ? (
+                <BreadcrumbLink
+                  render={
+                    <Link
+                      to="/servers/$serverId/files"
+                      params={{ serverId }}
+                      search={{ path: '' }}
+                    />
+                  }
                 >
-                  {name}
-                </Link>
-              </span>
-            )
-          })}
-        </nav>
-        <div className="flex gap-2">
+                  ルート
+                </BreadcrumbLink>
+              ) : (
+                <BreadcrumbPage>ルート</BreadcrumbPage>
+              )}
+            </BreadcrumbItem>
+            {parts.map((name, index) => {
+              const prefix = parts.slice(0, index + 1).join('/')
+              return (
+                <Fragment key={prefix}>
+                  <BreadcrumbSeparator />
+                  <BreadcrumbItem>
+                    {index === parts.length - 1 ? (
+                      <BreadcrumbPage>{name}</BreadcrumbPage>
+                    ) : (
+                      <BreadcrumbLink
+                        render={
+                          <Link
+                            to="/servers/$serverId/files"
+                            params={{ serverId }}
+                            search={{ path: prefix }}
+                          />
+                        }
+                      >
+                        {name}
+                      </BreadcrumbLink>
+                    )}
+                  </BreadcrumbItem>
+                </Fragment>
+              )
+            })}
+          </BreadcrumbList>
+        </Breadcrumb>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={unavailable || !entries || newFolder !== null}
+            onClick={() => {
+              setFailure('')
+              setNewFolder('')
+            }}
+          >
+            新規フォルダ
+          </Button>
           <Button variant="outline" size="sm" onClick={refresh}>
             更新
           </Button>
@@ -282,6 +465,27 @@ function Files({
           >
             アップロード
           </Button>
+          {pluginPresets.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button variant="outline" size="sm" disabled={unavailable} />
+                }
+              >
+                プラグインを導入
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                {pluginPresets.map((name) => (
+                  <DropdownMenuItem
+                    key={name}
+                    onClick={() => void installPlugin(name)}
+                  >
+                    {name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <Input
             ref={uploadInput}
             type="file"
@@ -294,6 +498,45 @@ function Files({
           />
         </div>
       </div>
+      {newFolder !== null && (
+        <form
+          className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!unavailable) void createFolder(newFolder)
+          }}
+        >
+          <label className="min-w-40 flex-1 space-y-1 text-sm">
+            <span>フォルダ名</span>
+            <Input
+              autoFocus
+              required
+              disabled={unavailable}
+              value={newFolder}
+              onChange={(event) => setNewFolder(event.target.value)}
+            />
+          </label>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={unavailable || !newFolder.trim()}
+          >
+            作成
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setNewFolder(null)
+              setFailure('')
+            }}
+          >
+            キャンセル
+          </Button>
+        </form>
+      )}
       {listingError && (
         <p role="alert" className="text-sm text-destructive">
           {listingError}
@@ -358,6 +601,30 @@ function Files({
                     )}
                   </>
                 )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={unavailable}
+                        aria-label={`${entry.name} の操作`}
+                      >
+                        <Ellipsis aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <DropdownMenuContent align="end">
+                    {(['rename', 'copy', 'move'] as const).map((kind) => (
+                      <DropdownMenuItem
+                        key={kind}
+                        onClick={() => chooseTransfer(entry, kind)}
+                      >
+                        {transferLabels[kind]}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -366,11 +633,23 @@ function Files({
                     ask({
                       title: '削除',
                       name: entry.name,
+                      description:
+                        entry.type === 'directory'
+                          ? 'フォルダ内のファイルとサブフォルダも削除されます。'
+                          : undefined,
                       run: async () => {
-                        await api<void>(url(relative(entry.name)), {
+                        const target = relative(entry.name)
+                        const options =
+                          entry.type === 'directory'
+                            ? { recursive: 'true' }
+                            : undefined
+                        await api<void>(url(target, options), {
                           method: 'DELETE',
                         })
-                        if (editor?.path === relative(entry.name))
+                        if (
+                          editor?.path === target ||
+                          editor?.path.startsWith(target + '/')
+                        )
                           setEditor(undefined)
                         setMessage('削除しました。')
                         refresh()
@@ -426,6 +705,69 @@ function Files({
         </p>
       )}
       <dialog
+        ref={transferDialog}
+        aria-labelledby="file-transfer-title"
+        onCancel={(event) => {
+          if (busy) event.preventDefault()
+        }}
+        className="m-auto w-sm max-w-[calc(100%-2rem)] rounded-lg border bg-card p-5 text-card-foreground backdrop:bg-black/50"
+      >
+        {transfer && (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!unavailable) void submitTransfer(transfer)
+            }}
+          >
+            <h2 id="file-transfer-title" className="text-lg font-semibold">
+              {transferLabels[transfer.kind]}
+            </h2>
+            <p className="break-all text-sm">{relative(transfer.entry.name)}</p>
+            <label className="block space-y-1 text-sm">
+              <span>
+                {transfer.kind === 'rename' ? '新しい名前' : '宛先パス'}
+              </span>
+              <Input
+                required
+                autoFocus
+                disabled={unavailable}
+                value={transfer.destination}
+                onChange={(event) =>
+                  setTransfer({ ...transfer, destination: event.target.value })
+                }
+              />
+              {transfer.kind !== 'rename' && (
+                <span className="block text-muted-foreground">
+                  ルートからの相対パスを、最後の名前まで入力してください。
+                </span>
+              )}
+            </label>
+            {transferError && (
+              <p role="alert" className="text-sm text-destructive">
+                {transferError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => transferDialog.current?.close()}
+              >
+                キャンセル
+              </Button>
+              <Button
+                type="submit"
+                disabled={unavailable || !transfer.destination.trim()}
+              >
+                {transferLabels[transfer.kind]}
+              </Button>
+            </div>
+          </form>
+        )}
+      </dialog>
+      <dialog
         ref={dialog}
         aria-labelledby="file-confirm-title"
         className="m-auto w-sm max-w-[calc(100%-2rem)] rounded-lg border bg-card p-5 text-card-foreground backdrop:bg-black/50"
@@ -434,6 +776,9 @@ function Files({
           {confirm?.title}
         </h2>
         <p className="my-4 break-all">{confirm?.name}</p>
+        {confirm?.description && (
+          <p className="my-4 text-sm">{confirm.description}</p>
+        )}
         <div className="flex justify-end gap-2">
           <Button
             variant="outline"

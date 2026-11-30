@@ -1,0 +1,192 @@
+import { createContext, useContext, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { useRouter } from '@tanstack/react-router'
+import { useOperations } from '#/components/operations'
+import { Button } from '#/components/ui/button'
+import { Spinner } from '#/components/ui/spinner'
+import { api, errorMessage } from '#/lib/api'
+import type { Server } from '#/lib/api'
+
+type ServerAction = 'start' | 'stop' | 'restart' | 'delete'
+const labels = {
+  start: '起動',
+  stop: '停止',
+  restart: '再起動',
+  delete: '削除',
+}
+
+const ActionContext = createContext<{
+  server: Server
+  locked: boolean
+  canDelete: boolean
+  sending: ServerAction | null
+  failure: string
+  change: (action: ServerAction) => Promise<void>
+} | null>(null)
+
+export function ServerActionProvider({
+  server,
+  children,
+}: {
+  server: Server
+  children: ReactNode
+}) {
+  const router = useRouter()
+  const { track, entries } = useOperations()
+  const [sending, setSending] = useState<ServerAction | null>(null)
+  const [failure, setFailure] = useState('')
+  const requestInProgress = useRef(false)
+  const inProgress =
+    sending !== null ||
+    ['provisioning', 'starting', 'stopping', 'deleting'].includes(
+      server.observedState,
+    ) ||
+    entries.some(
+      (entry) =>
+        entry.serverId === server.id &&
+        ['pending', 'running'].includes(entry.state),
+    )
+
+  const locked = inProgress || server.desiredState === 'deleting'
+  const canDelete = !inProgress
+
+  async function change(action: ServerAction) {
+    if (
+      (action === 'delete' ? !canDelete : locked) ||
+      requestInProgress.current
+    )
+      return
+    requestInProgress.current = true
+    setSending(action)
+    setFailure('')
+    try {
+      const base = `/servers/${server.id}`
+      const { operationId } = await api<{ operationId: string }>(
+        action === 'delete' ? base : `${base}/${action}`,
+        {
+          method: action === 'delete' ? 'DELETE' : 'POST',
+        },
+      )
+      track({
+        id: operationId,
+        kind: action,
+        name: server.name,
+        serverId: server.id,
+      })
+    } catch (error) {
+      setFailure(errorMessage(error))
+    } finally {
+      await router.invalidate().finally(() => {
+        requestInProgress.current = false
+        setSending(null)
+      })
+    }
+  }
+
+  return (
+    <ActionContext.Provider
+      value={{ server, locked, canDelete, sending, failure, change }}
+    >
+      {children}
+    </ActionContext.Provider>
+  )
+}
+
+export function useServerActions() {
+  const value = useContext(ActionContext)
+  if (!value) throw new Error('Server action provider is missing')
+  return value
+}
+
+export function ServerActions({
+  showDelete = false,
+}: {
+  showDelete?: boolean
+}) {
+  const { server, locked, canDelete, sending, failure, change } =
+    useServerActions()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const running = server.observedState === 'running'
+  const canStart =
+    server.observedState === 'stopped' ||
+    (server.observedState === 'error' && server.desiredState === 'running')
+  const actions = [
+    { action: 'start', enabled: canStart },
+    { action: 'stop', enabled: running || server.observedState === 'error' },
+    {
+      action: 'restart',
+      enabled: running && server.desiredState === 'running',
+    },
+  ] as const
+
+  return (
+    <div className="space-y-2">
+      <div
+        className="flex flex-wrap gap-2"
+        role="group"
+        aria-label="サーバー操作"
+      >
+        {actions.map(({ action, enabled }) => (
+          <Button
+            key={action}
+            variant={action === 'start' ? 'default' : 'outline'}
+            disabled={locked || !enabled}
+            aria-busy={sending === action}
+            onClick={() => void change(action)}
+          >
+            {sending === action && <Spinner aria-hidden="true" />}
+            {labels[action]}
+          </Button>
+        ))}
+        {showDelete && (
+          <Button
+            variant="destructive"
+            disabled={!canDelete}
+            aria-busy={sending === 'delete'}
+            onClick={() => dialog.current?.showModal()}
+          >
+            {sending === 'delete' && <Spinner aria-hidden="true" />}
+            {labels.delete}
+          </Button>
+        )}
+      </div>
+      {failure && (
+        <p role="alert" className="text-sm text-destructive">
+          {failure}
+        </p>
+      )}
+      {showDelete && (
+        <dialog
+          ref={dialog}
+          aria-labelledby="delete-title"
+          className="m-auto w-sm max-w-[calc(100%-2rem)] rounded-lg border bg-card p-5 text-card-foreground backdrop:bg-black/50"
+        >
+          <h2 id="delete-title" className="text-lg font-semibold">
+            サーバーを削除
+          </h2>
+          <p className="my-4 break-all">
+            「{server.name}」のゲームファイルと専用 DB のデータも削除されます。
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => dialog.current?.close()}
+              autoFocus
+            >
+              キャンセル
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                dialog.current?.close()
+                void change('delete')
+              }}
+            >
+              削除する
+            </Button>
+          </div>
+        </dialog>
+      )}
+    </div>
+  )
+}

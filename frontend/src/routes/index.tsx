@@ -1,10 +1,10 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { buttonVariants } from '#/components/ui/button'
-import { currentUser } from '#/lib/api'
+import { sessionUser } from '#/lib/api'
 
 export const Route = createFileRoute('/')({
   loader: async ({ abortController }) => {
-    if (await currentUser(abortController.signal))
+    if (await sessionUser(abortController.signal))
       throw redirect({ to: '/servers' })
   },
   component: Login,

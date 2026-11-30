@@ -4,7 +4,7 @@ export async function readLogs(
   serverId: string,
   signal: AbortSignal,
   onOpen: () => void,
-  onLines: (lines: Array<string>) => void,
+  onLines: (lines: Array<string>) => void | Promise<void>,
 ) {
   const response = await request(`/servers/${serverId}/logs`, { signal })
   if (
@@ -39,7 +39,7 @@ export async function readLogs(
         if (!line) {
           if (event === 'log' && data.length) lines.push(data.join('\n'))
           if (event === 'error') {
-            onLines(lines)
+            await onLines(lines)
             return
           }
           event = ''
@@ -54,7 +54,7 @@ export async function readLogs(
         if (field === 'event') event = value
         if (field === 'data') data.push(value)
       }
-      if (lines.length) onLines(lines)
+      if (lines.length) await onLines(lines)
     }
   } finally {
     await reader.cancel().catch(() => {})

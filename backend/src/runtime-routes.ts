@@ -1,3 +1,6 @@
+import { constants } from 'node:fs'
+import { open, readdir } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
@@ -11,6 +14,8 @@ import { authorize, checkId, invalid, lockFileOperations, slots, transaction, ty
 const unavailable = () => new ApiError(502, 'runtime_unavailable', 'Server service is unavailable')
 const conflict = (message: string) => new ApiError(409, 'server_state_conflict', message)
 
+const pluginJarName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.jar$/
+
 function active(server: Server) {
   if (server.desired_state === 'deleting') throw conflict('Server is being deleted')
 }
@@ -18,6 +23,9 @@ function active(server: Server) {
 export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain: string, maxFileBytes: number) {
   const app = new Hono<AuthEnvironment>()
   const { kube } = runtime
+  const pluginDirectory = process.env.PLUGIN_PRESET_DIRECTORY
+  if (pluginDirectory && !isAbsolute(pluginDirectory)) throw new Error('PLUGIN_PRESET_DIRECTORY must be absolute')
+
   const host = (server: Server, suffix = '') => `${server.resource_name}${suffix}.${server.namespace}.svc.${domain}`
   async function secret(server: Server, suffix = '') {
     const resource = await kube.get(server.namespace, 'secrets', server.resource_name + suffix)
@@ -106,13 +114,45 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
     })
   })
 
-  app.on(['GET', 'PUT', 'DELETE'], '/servers/:id/files', async (c) => {
+  app.get('/servers/:id/plugin-presets', async (c) => {
+    active(await authorize(db, c.get('user').id, c.req.param('id'), 'files'))
+    if (!pluginDirectory) return c.json([])
+    const entries = await readdir(pluginDirectory, { withFileTypes: true }).catch(() => { throw unavailable() })
+    return c.json(entries.filter((entry) => entry.isFile() && pluginJarName.test(entry.name))
+      .map((entry) => entry.name).sort())
+  })
+
+  app.on(['GET', 'POST', 'PUT', 'DELETE'], '/servers/:id/files', async (c) => {
     const id = checkId(c.req.param('id'))
     active(await authorize(db, c.get('user').id, id, 'files'))
+    const preset = c.req.method === 'POST' && c.req.query('action') === 'install-plugin'
     const path = c.req.query('path') ?? ''
+    if (preset && (!pluginDirectory || !pluginJarName.test(path))) throw invalid('Invalid plugin preset')
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)])
     let upload: Uint8Array | undefined
-    if (c.req.method === 'PUT') {
+    if (preset) {
+      const file = await open(join(pluginDirectory!, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT' || error.code === 'ELOOP') throw new ApiError(404, 'not_found', 'Plugin preset not found')
+          throw unavailable()
+        })
+      try {
+        const info = await file.stat()
+        if (!info.isFile()) throw invalid('Invalid plugin preset')
+        if (info.size > maxFileBytes) throw new ApiError(413, 'file_too_large', 'File exceeds the upload limit')
+        const buffer = Buffer.alloc(info.size + 1)
+        let offset = 0
+        while (offset < buffer.length) {
+          const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset)
+          if (!bytesRead) break
+          offset += bytesRead
+        }
+        if (offset !== info.size) throw conflict('Plugin preset changed during installation')
+        upload = buffer.subarray(0, offset)
+      } finally {
+        await file.close()
+      }
+    } else if (c.req.method === 'PUT') {
       const reader = c.req.raw.body?.getReader()
       const chunks: Uint8Array[] = []
       let bytes = 0
@@ -131,11 +171,16 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
     }
     return transaction(db, async (conn) => {
       // Check the state after acquiring the file lock so queued requests see deletion.
-      await lockFileOperations(conn, id)
+      await lockFileOperations(conn, id, c.req.method !== 'GET')
       const server = await authorize(conn, c.get('user').id, id, 'files')
       active(server)
       const target = new URL(`http://${host(server, '-files')}:8080/`)
       target.searchParams.set('path', path)
+      const params = c.req.method === 'POST' ? ['action', 'destination'] : c.req.method === 'DELETE' ? ['recursive'] : []
+      for (const param of params) {
+        const value = c.req.query(param)
+        if (value !== undefined) target.searchParams.set(param, value)
+      }
       const response = await fetch(target, {
         method: c.req.method, signal,
         headers: { Authorization: 'Bearer ' + await secret(server, '-files') },

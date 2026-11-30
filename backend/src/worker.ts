@@ -77,7 +77,15 @@ async function execute(connection: Connection, runtime: Provisioner, operation: 
     } else if (operation.kind === 'stop') {
       await runtime.stop(server)
       observed = 'stopped'
-    } else if (operation.kind !== 'database') {
+    } else if (operation.kind === 'restart') {
+      // Persist the phase before starting so a replacement worker only resumes startup.
+      if (server.observed_state !== 'starting') {
+        await runtime.stop(server)
+        await connection.query("UPDATE servers SET observed_state = 'starting' WHERE id = ?", [server.id])
+      }
+      await runtime.game({ ...server, observed_state: 'starting' }, true)
+      observed = 'running'
+    } else if (operation.kind === 'start' || operation.kind === 'create') {
       await runtime.game(server, operation.kind === 'start')
       observed = operation.kind === 'start' ? 'running' : 'stopped'
     }
