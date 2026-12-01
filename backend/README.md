@@ -113,6 +113,34 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 
 再起動 API を既存環境に追加する際は、`005_restart.sql` を適用し、すべてのワーカーを更新してから API を更新します。再起動は停止完了を待ってから起動する単一の操作として記録します。
 
+### 本番クラスタに GHCR イメージでデプロイする
+
+以下はリポジトリのルートから実行する初回配備の例です。クラスタ・Namespace・公開ホスト名は本番の値に置き換えます。Terraform の Kubernetes provider にも kubectl と同じ本番 context を設定してください。
+
+| データ | 本番での配置元 | コンテナ内の参照先 |
+| --- | --- | --- |
+| `catalog.json` | パネル用 Namespace の ConfigMap の `catalog.json` キー。Terraform の `backend_config_map` で名前を指定 | API とワーカーの `/catalog/catalog.json` |
+| プラグインプリセット | パネル用 Namespace の既存 PVC。配布用 NFS などを使い、PVC のルートに公開する JAR を置く | API の `/app/plugin-presets`。Terraform の `plugin_presets_pvc` を指定すると読み取り専用でマウントされ、`PLUGIN_PRESET_DIRECTORY` も設定される |
+| 導入済みプラグイン | 各 Minecraft サーバーのゲームデータ PVC | `/data/plugins` |
+
+1. GitHub Actions の成功した `Publish container images` 実行の Summary から、同じ `sha-<コミットの完全な SHA>` が付いた 2 つの参照を取得します。`ghcr.io/azisaba/azisabacloud/backend:sha-…` は API とワーカーで使い、フロントエンドを同梱しています。`ghcr.io/azisaba/azisabacloud/runtime:sha-…` はファイル管理と Paper 初期化で使います。
+2. パネル用 Namespace を用意し、本番用 `catalog.json` と環境設定を ConfigMap に登録します。以下の例では Terraform の既定名 `azisabacloud` を使います。`panel.env` には本番の Discord OAuth コールバック・許可ロール、`SESSION_TTL_SECONDS=43200`、`MINECRAFT_NAMESPACE`、通信設定、および `FILES_IMAGE=<runtime の GHCR 参照>` を記載します。`backend.secret.env` には `DATABASE_URL` と `DISCORD_CLIENT_SECRET` を管理し、Git への登録を避けます。
+
+   ```sh
+   kubectl --context "$PROD_CONTEXT" -n "$PANEL_NAMESPACE" create configmap azisabacloud \
+     --from-env-file=panel.env --from-file=catalog.json=/path/to/production/catalog.json \
+     --dry-run=client -o yaml | kubectl --context "$PROD_CONTEXT" -n "$PANEL_NAMESPACE" apply -f -
+
+   kubectl --context "$PROD_CONTEXT" -n "$PANEL_NAMESPACE" create secret generic azisabacloud \
+     --from-env-file=backend.secret.env \
+     --dry-run=client -o yaml | kubectl --context "$PROD_CONTEXT" -n "$PANEL_NAMESPACE" apply -f -
+   ```
+
+3. プリセットを使う場合は、配布用 PVC をパネル用 Namespace に作成し、管理者の書き込み経路からそのルートに確認済みの JAR を配置します。物理的な NFS 上のディレクトリは PV の設定で決まります。プリセットを使わない場合は `plugin_presets_pvc` を省略できます。
+4. GHCR パッケージが非公開なら、読み取り権限のある資格情報で `kubernetes.io/dockerconfigjson` Secret を用意します。Secret と Pod は同じ Namespace に置きます。現行コードでは、パネル用 Namespace の `azisabacloud` ServiceAccount（Terraform の既定名）と、Minecraft 用 Namespace の `default` ServiceAccount に `imagePullSecrets` を登録する方法が使えます。後者はゲーム Pod の初期化コンテナとファイル管理 Pod の両方に必要です。既存の Pull Secret は保持し、各 Namespace の管理設定で登録します。初回に ServiceAccount や Minecraft 用 Namespace がまだない場合は、先に `backend_image = null` で Terraform の基盤だけを配備してから登録します。レジストリへの書き込み権限は不要です。[Kubernetes の Pull Secret 手順](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#add-imagepullsecrets-to-a-service-account)
+5. MariaDB へ未適用のマイグレーションを番号順に適用します。Terraform の本番変数に `panel_namespace`、`minecraft_namespaces`、通信ルール、`backend_image=<backend の GHCR 参照>` と、必要なら `plugin_presets_pvc` を設定します。Terraform 管理外で既に作られている Minecraft 用 Namespace は `existing_minecraft_namespaces` で指定します。PVC や Pull Secret の前提を満たし、Terraform の初期化後に `terraform -chdir=backend/terraform plan -var-file=/path/to/production.tfvars` を実行し、対象を確認してから適用します。既存環境の更新では、再起動用マイグレーションとワーカー先行更新の順序を守ります。
+6. API とワーカーが Ready になったら、HTTPS Ingress から `azisabacloud-api:3000` に接続します。Discord ログインとテストサーバーの起動・接続、ファイル管理、プリセット導入を確認します。カタログは両プロセスが起動時に読むため、配備後に更新する場合は API とワーカーへの反映が必要です。配布元の JAR は API が一覧取得時に読み直します。
+
 ### テスト用 kind にデプロイする
 
 以下は既存のローカルクラスタ `azisabacloud-local` 用の手順です。リポジトリのルートで実行します。更新対象は Namespace `azisabacloud-panel` の `azisabacloud-api` と `azisabacloud-worker` です。両方が起動時にカタログを検証するため、`src/config.ts` の変更は両方に配備します。

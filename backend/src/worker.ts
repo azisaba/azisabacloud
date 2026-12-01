@@ -150,8 +150,8 @@ async function watchServers(pool: Database, runtime: Provisioner, signal: AbortS
     try {
       await reconcile(pool, runtime)
       await pool.query('DELETE FROM sessions WHERE expires_at <= UTC_TIMESTAMP(6) LIMIT 1000')
-    } catch {
-      console.error('Server observation failed')
+    } catch (e) {
+      console.error('Server observation failed', e)
     }
     await delay(15000, undefined, { signal }).catch(() => {})
   }
@@ -162,8 +162,8 @@ export async function work(pool: Database, runtime: Provisioner, signal: AbortSi
   while (!signal.aborted) {
     try {
       if (await runOperation(pool, runtime)) continue
-    } catch {
-      console.error('Operation worker iteration failed')
+    } catch (e) {
+      console.error('Operation worker iteration failed', e)
     }
     await delay(1000, undefined, { signal }).catch(() => {})
   }
