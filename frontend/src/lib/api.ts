@@ -25,6 +25,7 @@ export type Server = {
   minecraftVersion: string
   desiredState: 'stopped' | 'running' | 'deleting'
   observedState: ObservedState
+  serverId: string | null
   velocityName: string
   databases: Databases
 }

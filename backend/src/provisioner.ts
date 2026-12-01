@@ -157,6 +157,7 @@ export class ClusterProvisioner implements Provisioner {
         },
       },
     }), id)
+    const nameKind = server.server_id != null ? 'annotation' : this.config.kuvelNameKind
     await this.kube.ensure(namespace, 'statefulsets', resource('apps/v1', 'StatefulSet', name, server, 'game', {
       serviceName: name, replicas: 0, selector: { matchLabels: labels(server, 'game') },
       template: {
@@ -164,9 +165,9 @@ export class ClusterProvisioner implements Provisioner {
           labels: {
             ...labels(server, 'game'), [this.config.kuvelDiscoveryKey]: this.config.kuvelDiscoveryValue, [this.config.kuvelNoSuffixKey]: 'true',
             'kuvel.azisaba.net/initial-server': String(this.config.kuvelInitialServer),
-            ...(this.config.kuvelNameKind === 'label' ? { [this.config.kuvelNameKey]: server.velocity_name } : {}),
+            ...(nameKind === 'label' ? { [this.config.kuvelNameKey]: server.velocity_name } : {}),
           },
-          ...(this.config.kuvelNameKind === 'annotation' ? { annotations: { [this.config.kuvelNameKey]: server.velocity_name } } : {}),
+          ...(nameKind === 'annotation' ? { annotations: { [this.config.kuvelNameKey]: server.velocity_name } } : {}),
         },
         spec: {
           automountServiceAccountToken: false,

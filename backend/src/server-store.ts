@@ -15,6 +15,7 @@ export interface Server {
   minecraft_version: string
   namespace: string
   resource_name: string
+  server_id: string | null
   velocity_name: string
   desired_state: 'stopped' | 'running' | 'deleting'
   observed_state: string
@@ -134,7 +135,7 @@ export function publicServer(server: Server, databases: DatabaseSlot[]) {
   return {
     id: server.id, name: server.name, minecraftVersion: server.minecraft_version,
     desiredState: server.desired_state, observedState: server.observed_state,
-    velocityName: server.velocity_name, databases: publicSlots(databases),
+    serverId: server.server_id, velocityName: server.velocity_name, databases: publicSlots(databases),
   }
 }
 

@@ -133,12 +133,16 @@ export function serverRoutes(
   })
 
   app.post('/servers', async (c) => {
-    const user = c.get('user').id
+    const { id: user, username } = c.get('user')
     const input = await body(c)
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (!name || name.length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw invalid('Invalid server name')
     if (typeof input.minecraftVersion !== 'string' || typeof input.planId !== 'string') {
       throw invalid('Minecraft version and plan are required')
+    }
+    const { serverId } = input
+    if (typeof serverId !== 'string' || !/^[a-zA-Z0-9_-]{1,16}$/.test(serverId)) {
+      throw invalid('Server ID must contain 1 to 16 letters, digits, underscores, or hyphens')
     }
     const jvmOpts = input.jvmOpts === undefined ? '' : readJvmOpts(input.jvmOpts)
     const customServerJar = input.customServerJar === undefined ? '' : readCustomServerJar(input.customServerJar)
@@ -147,7 +151,7 @@ export function serverRoutes(
       const slot = parseSlot(value)
       return { slot, ...databaseInput(slot, databases[slot]) }
     })
-    const fingerprint: unknown[] = [name, input.minecraftVersion, input.planId, selections]
+    const fingerprint: unknown[] = [serverId, name, input.minecraftVersion, input.planId, selections]
     if (jvmOpts) fingerprint.push(jvmOpts)
     if (customServerJar) fingerprint.push({ customServerJar })
     const operationId = await transaction(db, (conn) => idempotent(
@@ -160,15 +164,20 @@ export function serverRoutes(
         const resource = 'mc-' + id.replaceAll('-', '')
         await conn.query(`
           INSERT INTO servers (
-            id, owner_id, name, minecraft_version, namespace, resource_name, velocity_name,
+            id, server_id, owner_id, name, minecraft_version, namespace, resource_name, velocity_name,
             configuration, desired_state, observed_state
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stopped', 'provisioning')
-        `, [id, user, name, minecraft.version, placement.namespace, resource,
-          placement.velocityPrefix + id, JSON.stringify({
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', 'provisioning')
+        `, [id, serverId, user, name, minecraft.version, placement.namespace, resource,
+          `${placement.velocityPrefix}${username}-${serverId}`, JSON.stringify({
             minecraft, plan, storageClass: placement.storageClass,
             ...(jvmOpts ? { jvmOpts } : {}),
             ...(customServerJar ? { customServerJar } : {}),
-          })])
+          })]).catch((error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+            throw new ApiError(409, 'server_id_conflict', 'Server ID or Velocity registration name is already in use')
+          }
+          throw error
+        })
         await conn.query('INSERT INTO server_file_operations (server_id) VALUES (?)', [id])
         for (const selection of selections) await optIn(conn, id, selection.slot, selection, () => allowedImage(catalog, selection), databaseStorage)
         return enqueue(conn, user, id, 'create')

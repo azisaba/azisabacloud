@@ -10,6 +10,7 @@ mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/003_file_
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/004_database_storage.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/005_restart.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/006_file_leases.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/007_server_id.sql
 pnpm typecheck
 pnpm start
 ```
@@ -75,7 +76,7 @@ pnpm generate-catalog --output catalog.next.json \
 | `MINECRAFT_NAMESPACE` | 新規サーバーの配置先。既定値は `minecraft-azisabacloud` |
 | `MINECRAFT_STORAGE_CLASS` | Minecraft の RWX 用 StorageClass。既定値は `nfs-client` |
 | `VELOCITY_SECRET_NAME`、`VELOCITY_SECRET_KEY` | 各 Minecraft Namespace に配置した既存共有 Secret の名前とキー。キーの既定値は `secret` |
-| `VELOCITY_NAME_PREFIX` | UUID の前に付ける Kuvel 登録名の接頭辞。既定値は `azcloud-` |
+| `VELOCITY_NAME_PREFIX` | Kuvel 登録名の接頭辞。新規サーバーは `<接頭辞><Discordユーザー名>-<サーバーID>`。既定値は `azcloud-` |
 | `KUVEL_DISCOVERY_KEY`、`KUVEL_NAME_KEY` | Kuvel 用 discovery ラベルと登録名キー。仕様書の公開既定値を使用 |
 | `KUVEL_NO_SUFFIX_KEY` | 接尾辞を無効化するラベルキー。既定値は `kuvel.azisaba.net/disable-name-suffix` |
 | `VELOCITY_ONLINE_MODE` | 既存 Velocity の `online-mode` と同じ値。既定値は `true` |
@@ -124,6 +125,8 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 ファイル操作は DB の行ロックを転送中に保持せず、`006_file_leases.sql` のリース行を登録してから転送します。既存環境を更新する際は、マイグレーションを適用してからワーカー、API の順に更新してください。リソース上限は新規に作成する Deployment・StatefulSet に適用されます。既存サーバーに適用する場合は、対応するリソースを手動で更新してください。
 
 再起動 API を既存環境に追加する際は、`005_restart.sql` を適用し、すべてのワーカーを更新してから API を更新します。再起動は停止完了を待ってから起動する単一の操作として記録します。
+
+入力式サーバーIDを追加する際は `007_server_id.sql` を適用し、ワーカーを先に更新してから API を更新します。既存行は `server_id=NULL` のまま、既存の UUID・登録名を維持します。新規サーバーの登録名は Pod の Kuvel annotation に設定するため、Kuvel がその annotation を読む構成を確認してください。サーバーIDは所有者内で一意です。
 
 ### 本番クラスタに GHCR イメージでデプロイする
 
