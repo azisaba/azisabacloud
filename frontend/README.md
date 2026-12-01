@@ -43,3 +43,21 @@ pnpm build
 ```
 
 ビルド成果物は `../backend/dist` に出力されます。バックエンドをその作業ディレクトリから起動すると、同じオリジンで UI と API を配信できます。コンテナ配備では、ビルド成果物を API コンテナの `/app/dist` に配置してください。
+
+### ファイル管理をローカル API モックで試す
+
+リポジトリのルートで、別々のターミナルから起動します。
+
+```sh
+node frontend/scripts/mock-api.mjs
+```
+
+```sh
+AZCLOUD_DEV_API_TARGET=http://127.0.0.1:17310 pnpm --dir frontend dev --host 127.0.0.1 --port 17311
+```
+
+`http://127.0.0.1:17311/servers/00000000-0000-4000-8000-000000000001/files?path=plugins` を開きます。Discord や Kubernetes は不要です。モックはファイル名とサイズをメモリに保持し、再起動すると初期状態に戻ります。
+
+- 全件成功を確認するには、初期状態で Vault と ViaVersion を選んでコピーします。
+- 一部失敗を確認するには、EssentialsX と未導入の LuckPerms を選びます。EssentialsX は既存ファイルのため `409`、LuckPerms はコピー成功となります。
+- ファイル一覧に複数のローカルファイルをドロップして、表示中のフォルダに追加されることを確認します。「アップロード」からのファイル選択も使えます。

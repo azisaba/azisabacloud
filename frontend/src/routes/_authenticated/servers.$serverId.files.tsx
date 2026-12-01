@@ -1,3 +1,4 @@
+import type { DragEvent } from 'react'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   createFileRoute,
@@ -116,6 +117,7 @@ function Files({
   const transferDialog = useRef<HTMLDialogElement>(null)
   const [transfer, setTransfer] = useState<Transfer>()
   const [transferError, setTransferError] = useState('')
+  const [draggingFiles, setDraggingFiles] = useState(false)
   const uploadInput = useRef<HTMLInputElement>(null)
   const dirty = editor !== undefined && editor.text !== editor.original
   const parts = path ? path.split('/') : []
@@ -337,41 +339,98 @@ function Files({
     }
   }
 
-  async function upload(file: globalThis.File) {
-    if (
-      !file.name ||
-      file.name === '.' ||
-      file.name === '..' ||
-      /[/\\]/.test(file.name) ||
-      Array.from(file.name).some((char) => char.charCodeAt(0) < 32)
-    ) {
-      setFailure('ファイル名を確認してください。')
-      return
+  async function uploadOne(file: File) {
+    setUploadProgress({ name: file.name, percent: 0, saving: false })
+    try {
+      await uploadFile(
+        url(relative(file.name)),
+        file,
+        (bytesSent) => {
+          const percent = file.size
+            ? Math.min(100, Math.floor((bytesSent / file.size) * 100))
+            : 0
+          setUploadProgress({ name: file.name, percent, saving: false })
+        },
+        () =>
+          setUploadProgress({ name: file.name, percent: 100, saving: true }),
+      )
+    } finally {
+      setUploadProgress(undefined)
     }
-    const run = async () => {
-      setUploadProgress({ name: file.name, percent: 0, saving: false })
-      try {
-        await uploadFile(
-          url(relative(file.name)),
-          file,
-          (bytesSent) => {
-            const percent = file.size
-              ? Math.min(100, Math.floor((bytesSent / file.size) * 100))
-              : 0
-            setUploadProgress({ name: file.name, percent, saving: false })
-          },
-          () =>
-            setUploadProgress({ name: file.name, percent: 100, saving: true }),
+  }
+
+  async function upload(files: Array<File>, hasDirectories = false) {
+    if (unavailable || !entries) return
+    const names = new Set<string>()
+    const valid: Array<File> = []
+    const failures = hasDirectories
+      ? ['フォルダはアップロードできません。']
+      : []
+    for (const file of files) {
+      if (!validPathSegment(file.name) || names.has(file.name)) {
+        failures.push(
+          `${file.name || '名前なし'} — ファイル名が無効、または選択内で重複しています。`,
         )
-      } finally {
-        setUploadProgress(undefined)
+      } else if (
+        entries.some(
+          (entry) => entry.name === file.name && entry.type === 'directory',
+        )
+      ) {
+        failures.push(`${file.name} — 同名のフォルダが既にあります。`)
+      } else {
+        names.add(file.name)
+        valid.push(file)
       }
-      setMessage('アップロードしました。')
-      refresh()
     }
-    if (entries?.some((entry) => entry.name === file.name))
-      ask({ title: 'ファイルを上書き', name: file.name, run })
-    else await perform(run)
+
+    const run = async () => {
+      const uploaded: Array<string> = []
+      for (const file of valid) {
+        try {
+          await uploadOne(file)
+          uploaded.push(file.name)
+        } catch (error) {
+          failures.push(`${file.name} — ${fileError(error)}`)
+          if (error instanceof ApiError && error.status === 401) break
+        }
+      }
+      if (uploaded.length) {
+        setMessage(`${uploaded.join('、')} をアップロードしました。`)
+        refresh()
+      }
+      if (failures.length) setFailure(failures.join('\n'))
+    }
+    const overwrites = valid.filter((file) =>
+      entries.some((entry) => entry.name === file.name),
+    )
+    if (overwrites.length) {
+      ask({
+        title: 'ファイルを上書き',
+        name: overwrites.map((file) => file.name).join('、'),
+        run,
+      })
+    } else await perform(run)
+  }
+
+  function dropFiles(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return
+    event.preventDefault()
+    setDraggingFiles(false)
+    if (unavailable || !entries) return
+    let hasDirectories = false
+    const items = Array.from(event.dataTransfer.items)
+    const files = items.length
+      ? items.flatMap((item) => {
+          if (item.kind !== 'file') return []
+          if (item.webkitGetAsEntry()?.isDirectory) {
+            hasDirectories = true
+            return []
+          }
+          const file = item.getAsFile()
+          return file ? [file] : []
+        })
+      : Array.from(event.dataTransfer.files)
+    void upload(files, hasDirectories)
   }
 
   async function download(entry: Entry) {
@@ -552,11 +611,12 @@ function Files({
           <Input
             ref={uploadInput}
             type="file"
+            multiple
             className="hidden"
             onChange={(event) => {
-              const file = event.target.files?.[0]
+              const files = Array.from(event.target.files ?? [])
               event.target.value = ''
-              if (file && !unavailable) void upload(file)
+              if (files.length) void upload(files)
             }}
           />
         </div>
@@ -629,127 +689,152 @@ function Files({
         </p>
       )}
       {!entries && !listingError && <p role="status">読み込み中…</p>}
-      {entries?.length === 0 && (
-        <p className="rounded-lg border p-4 text-muted-foreground">
-          このディレクトリは空です。
+      {entries && !deleting && (
+        <p className="text-sm text-muted-foreground">
+          ファイルを一覧にドロップしてアップロードできます。
         </p>
       )}
-      {entries && entries.length > 0 && (
-        <ul className="divide-y rounded-lg border">
-          {entries.map((entry) => (
-            <li
-              key={entry.name}
-              className="flex flex-wrap items-center justify-between gap-2 p-3"
-            >
-              <div className="flex min-w-0 items-center gap-2 text-sm">
-                {entry.type === 'directory' ? (
-                  <>
-                    <Folder className="size-4 shrink-0" />
-                    <Link
-                      to="/servers/$serverId/files"
-                      params={{ serverId }}
-                      search={{ path: relative(entry.name) }}
-                      className="break-all underline"
-                    >
-                      {entry.name}
-                    </Link>
-                  </>
-                ) : (
-                  <>
-                    <File className="size-4 shrink-0" />
-                    <span className="break-all">{entry.name}</span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {entry.size.toLocaleString()} B
-                    </span>
-                  </>
-                )}
-              </div>
-              <div className="flex gap-1">
-                {entry.type === 'file' && (
-                  <>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={unavailable}
-                      onClick={() => void perform(() => download(entry))}
-                    >
-                      ダウンロード
-                    </Button>
-                    {entry.size <= editorLimit && (
+      <div
+        className={draggingFiles ? 'rounded-lg ring-2 ring-primary' : undefined}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect =
+            unavailable || !entries ? 'none' : 'copy'
+          setDraggingFiles(!unavailable && Boolean(entries))
+        }}
+        onDragLeave={(event) => {
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            setDraggingFiles(false)
+          }
+        }}
+        onDrop={dropFiles}
+      >
+        {entries?.length === 0 && (
+          <p className="rounded-lg border p-4 text-muted-foreground">
+            このディレクトリは空です。
+          </p>
+        )}
+        {entries && entries.length > 0 && (
+          <ul className="divide-y rounded-lg border">
+            {entries.map((entry) => (
+              <li
+                key={entry.name}
+                className="flex flex-wrap items-center justify-between gap-2 p-3"
+              >
+                <div className="flex min-w-0 items-center gap-2 text-sm">
+                  {entry.type === 'directory' ? (
+                    <>
+                      <Folder className="size-4 shrink-0" />
+                      <Link
+                        to="/servers/$serverId/files"
+                        params={{ serverId }}
+                        search={{ path: relative(entry.name) }}
+                        className="break-all underline"
+                      >
+                        {entry.name}
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      <File className="size-4 shrink-0" />
+                      <span className="break-all">{entry.name}</span>
+                      <span className="shrink-0 text-muted-foreground">
+                        {entry.size.toLocaleString()} B
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex gap-1">
+                  {entry.type === 'file' && (
+                    <>
                       <Button
                         variant="ghost"
                         size="sm"
                         disabled={unavailable}
-                        onClick={() => void perform(() => edit(entry))}
+                        onClick={() => void perform(() => download(entry))}
                       >
-                        編集
+                        ダウンロード
                       </Button>
-                    )}
-                  </>
-                )}
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        disabled={unavailable}
-                        aria-label={`${entry.name} の操作`}
-                      >
-                        <Ellipsis aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                  <DropdownMenuContent align="end">
-                    {(['rename', 'copy', 'move'] as const).map((kind) => (
-                      <DropdownMenuItem
-                        key={kind}
-                        onClick={() => chooseTransfer(entry, kind)}
-                      >
-                        {transferLabels[kind]}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={unavailable}
-                  onClick={() =>
-                    ask({
-                      title: '削除',
-                      name: entry.name,
-                      description:
-                        entry.type === 'directory'
-                          ? 'フォルダ内のファイルとサブフォルダも削除されます。'
-                          : undefined,
-                      run: async () => {
-                        const target = relative(entry.name)
-                        const options =
+                      {entry.size <= editorLimit && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={unavailable}
+                          onClick={() => void perform(() => edit(entry))}
+                        >
+                          編集
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={unavailable}
+                          aria-label={`${entry.name} の操作`}
+                        >
+                          <Ellipsis aria-hidden="true" />
+                        </Button>
+                      }
+                    />
+                    <DropdownMenuContent align="end">
+                      {(['rename', 'copy', 'move'] as const).map((kind) => (
+                        <DropdownMenuItem
+                          key={kind}
+                          onClick={() => chooseTransfer(entry, kind)}
+                        >
+                          {transferLabels[kind]}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={unavailable}
+                    onClick={() =>
+                      ask({
+                        title: '削除',
+                        name: entry.name,
+                        description:
                           entry.type === 'directory'
-                            ? { recursive: 'true' }
-                            : undefined
-                        await api<void>(url(target, options), {
-                          method: 'DELETE',
-                        })
-                        if (
-                          editor?.path === target ||
-                          editor?.path.startsWith(target + '/')
-                        )
-                          setEditor(undefined)
-                        setMessage('削除しました。')
-                        refresh()
-                      },
-                    })
-                  }
-                >
-                  削除
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
+                            ? 'フォルダ内のファイルとサブフォルダも削除されます。'
+                            : undefined,
+                        run: async () => {
+                          const target = relative(entry.name)
+                          const options =
+                            entry.type === 'directory'
+                              ? { recursive: 'true' }
+                              : undefined
+                          await api<void>(url(target, options), {
+                            method: 'DELETE',
+                          })
+                          if (
+                            editor?.path === target ||
+                            editor?.path.startsWith(target + '/')
+                          )
+                            setEditor(undefined)
+                          setMessage('削除しました。')
+                          refresh()
+                        },
+                      })
+                    }
+                  >
+                    削除
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       {editor && (
         <section className="space-y-3 rounded-lg border p-4">
           <label className="block space-y-2">
