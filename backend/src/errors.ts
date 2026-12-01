@@ -1,4 +1,4 @@
-type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503
+type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 411 | 413 | 429 | 502 | 503
 
 export class ApiError extends Error {
   readonly status: ApiErrorStatus

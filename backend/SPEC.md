@@ -57,7 +57,7 @@ Web API と操作ワーカーをクラスタ内で稼働させる。ブラウザ
 | `POST /servers/{id}/restart` | 稼働中のサーバーを停止して Pod の終了を待ち、起動する。単一の操作として処理し、停止に失敗した場合は起動しない |
 | `DELETE /servers/{id}` | ゲーム、ファイル管理、専用 DB と関連データを削除する |
 | `GET /operations/{operationId}` | 操作種別、対象、状態、時刻、失敗理由を返す |
-| `GET /servers/{id}/logs` | 現存 Pod の直近ログと後続ログを SSE で返す。停止後や Pod 置換後の履歴は保証範囲外 |
+| `GET /servers/{id}/logs` | 現存 Pod の直近ログと後続ログを SSE で返す。停止後や Pod 置換後の履歴は保証範囲外。同時接続数はユーザーごと・全体で上限を設け、超過時は `429`。1本の配信は設定時間（既定30分）で終了し、ログアウト・セッション失効・権限剥奪・削除を定期的に確認して配信を閉じる |
 | `POST /servers/{id}/commands` | `command` を内部 RCON に送り、結果を返す。停止中は `409` |
 | `GET /servers/{id}/files?path=…` | ディレクトリ一覧またはファイル内容を返す |
 | `POST /servers/{id}/files?path=…` | 既存フォルダの直下にフォルダを作る。`action=copy` または `action=move` と `destination` を指定すると、ファイルやフォルダをコピー・移動する。名前変更は同じ親フォルダへの移動。成功は `204`、宛先に同名の項目がある場合は `409` |
