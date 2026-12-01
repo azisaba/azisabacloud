@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
 import { serveStatic } from '@hono/node-server/serve-static'
+import { bodyLimit } from 'hono/body-limit'
+import type { ApiLimits } from './config.ts'
 import type { Database } from './db.ts'
 import { authRoutes, type DiscordConfig } from './auth.ts'
 import { ApiError } from './errors.ts'
@@ -34,10 +36,24 @@ export interface Catalog {
   }>
 }
 
+const defaultLimits: ApiLimits = {
+  serversPerUser: 3, databaseSlotsPerUser: 4, fileOperations: 8, fileOperationsPerUser: 2,
+  logStreams: 100, logStreamsPerUser: 3, logStreamSeconds: 1800,
+}
+
 export function createApp(config: DiscordConfig, db: Database, catalog: Catalog, request = fetch, placement: Placement = {
   namespace: 'minecraft-azisabacloud', velocityPrefix: 'azcloud-', storageClass: 'nfs-client',
-}, cluster?: { runtime: ClusterProvisioner; domain: string }) {
+}, cluster?: { runtime: ClusterProvisioner; domain: string }, limits: ApiLimits = defaultLimits) {
   const app = new Hono<{ Variables: { runtimeRequestId?: string } }>()
+  // JSON APIs accept small bodies only. File uploads stream with their own limit.
+  const jsonBodyLimit = bodyLimit({
+    maxSize: 64 * 1024,
+    onError: () => { throw new ApiError(413, 'payload_too_large', 'Request body is too large') },
+  })
+  app.use('*', async (c, next) => {
+    if (/^\/api\/v1\/servers\/[^/]+\/files$/.test(c.req.path)) return next()
+    return jsonBodyLimit(c, next)
+  })
   app.use('/api/v1/servers/:id/*', async (c, next) => {
     const match = /^\/api\/v1\/servers\/([a-f0-9-]{36})\/(commands|files)$/i.exec(c.req.path)
     if (!match) return next()
@@ -56,13 +72,13 @@ export function createApp(config: DiscordConfig, db: Database, catalog: Catalog,
       event: 'runtime_request_finished', ...info, status: c.res.status, durationMs: Date.now() - started,
     }))
   })
-  const authenticated = authRoutes(config, db, request)
+  const authenticated = authRoutes(config, db, request, limits.clientIpHeader)
   authenticated.get('/api/v1/catalog', (c) => c.json({
     ...catalog,
     minecraftVersions: catalog.minecraftVersions.map(({ version, imageTag, paperBuild }) => ({ version, imageTag, paperBuild })),
   }))
-  authenticated.route('/api/v1', serverRoutes(db, catalog, placement, cluster?.runtime.config))
-  if (cluster) authenticated.route('/api/v1', runtimeRoutes(db, cluster.runtime, cluster.domain, cluster.runtime.config.fileMaxBytes))
+  authenticated.route('/api/v1', serverRoutes(db, catalog, placement, cluster?.runtime.config, limits))
+  if (cluster) authenticated.route('/api/v1', runtimeRoutes(db, cluster.runtime, cluster.domain, cluster.runtime.config.fileMaxBytes, limits))
   app.route('/', authenticated)
 
   app.onError((error, c) => {

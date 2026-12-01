@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Hono, type Context } from 'hono'
-import type { Database } from './db.ts'
+import type { Connection, Database } from './db.ts'
 import type { Catalog } from './app.ts'
 import type { AuthEnvironment } from './auth.ts'
 import { ApiError } from './errors.ts'
@@ -72,7 +72,39 @@ function allowedImage(catalog: Catalog, input: { engine: Engine; image?: string 
   return image
 }
 
-export function serverRoutes(db: Database, catalog: Catalog, placement: Placement, databaseStorage?: DatabaseStorage) {
+export interface Quotas {
+  serversPerUser: number
+  databaseSlotsPerUser: number
+}
+
+const quotaExceeded = (message: string) => new ApiError(409, 'quota_exceeded', message)
+
+// Locks the owner's row so concurrent requests cannot exceed the quota together.
+async function checkQuota(conn: Connection, owner: string, quotas: Quotas, servers: number, databaseSlots: number) {
+  await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [owner])
+  if (servers) {
+    const { rows: [count] } = await conn.query<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM servers WHERE owner_id = ? AND deleted_at IS NULL', [owner],
+    )
+    if (Number(count.total) + servers > quotas.serversPerUser) {
+      throw quotaExceeded(`You can own up to ${quotas.serversPerUser} servers`)
+    }
+  }
+  if (databaseSlots) {
+    const { rows: [count] } = await conn.query<{ total: number }>(`
+      SELECT COUNT(*) AS total FROM database_slots d JOIN servers s ON s.id = d.server_id
+      WHERE s.owner_id = ? AND s.deleted_at IS NULL
+    `, [owner])
+    if (Number(count.total) + databaseSlots > quotas.databaseSlotsPerUser) {
+      throw quotaExceeded(`Your servers can use up to ${quotas.databaseSlotsPerUser} databases in total`)
+    }
+  }
+}
+
+export function serverRoutes(
+  db: Database, catalog: Catalog, placement: Placement, databaseStorage?: DatabaseStorage,
+  quotas: Quotas = { serversPerUser: 3, databaseSlotsPerUser: 4 },
+) {
   const app = new Hono<AuthEnvironment>()
 
   app.get('/servers', async (c) => {
@@ -127,6 +159,7 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
         const minecraft = catalog.minecraftVersions.find((entry) => entry.version === input.minecraftVersion)
         const plan = catalog.plans.find((entry) => entry.id === input.planId)
         if (!minecraft || !plan) throw invalid('Unknown Minecraft version or plan')
+        await checkQuota(conn, user, quotas, 1, selections.length)
         const id = randomUUID()
         const resource = 'mc-' + id.replaceAll('-', '')
         await conn.query(`
@@ -236,6 +269,10 @@ export function serverRoutes(db: Database, catalog: Catalog, placement: Placemen
         JSON.stringify(data), async () => {
           if (server.deleted_at) throw new ApiError(404, 'not_found', 'Server not found')
           await ensureIdle(conn, server, 'database')
+          // Retrying a failed slot reuses its row; only a new slot counts against the owner's quota.
+          if (!(await slots(conn, id)).some((entry) => entry.slot === slot)) {
+            await checkQuota(conn, server.owner_id, quotas, 0, 1)
+          }
           await optIn(conn, id, slot, data, () => allowedImage(catalog, data), databaseStorage)
           return enqueue(conn, user, id, 'database', slot)
         })

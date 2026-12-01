@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { serve } from '@hono/node-server'
 import { openDatabase } from './db.ts'
 import { createApp } from './app.ts'
-import { clusterConfig, loadCatalog, required } from './config.ts'
+import { apiLimits, clusterConfig, integer, loadCatalog, required } from './config.ts'
 import { Kubernetes } from './kubernetes.ts'
 import { ClusterProvisioner } from './provisioner.ts'
 import { work } from './worker.ts'
@@ -30,6 +30,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const mode = process.env.PROCESS_MODE ?? 'all'
 if (!['all', 'api', 'worker'].includes(mode)) throw new Error('Invalid PROCESS_MODE')
 const catalog = loadCatalog()
+const workerConcurrency = integer('WORKER_CONCURRENCY', 4, 1, 32)
 const { runtime: settings, placement, domain } = clusterConfig()
 const runtime = new ClusterProvisioner(await Kubernetes.connect(), settings)
 const caFile = process.env.DATABASE_CA_FILE
@@ -41,7 +42,7 @@ const app = createApp({
   guildId,
   allowedRoles: new Set(allowedRoles),
   sessionSeconds,
-}, db, catalog, fetch, placement, { runtime, domain })
+}, db, catalog, fetch, placement, { runtime, domain }, apiLimits())
 const server = mode === 'worker' ? undefined : serve({
   fetch: app.fetch, hostname: '0.0.0.0', port,
 }, () => console.info(`AzisabaCloud API listening on port ${port}`))
@@ -55,7 +56,7 @@ process.once('SIGTERM', shutdown)
 process.once('SIGINT', shutdown)
 
 if (mode !== 'api') {
-  await work(db, runtime, stop.signal)
+  await work(db, runtime, stop.signal, workerConcurrency)
 }
 await serverClosed
 await db.end()

@@ -1,8 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { Hono } from 'hono'
+import type { IncomingMessage } from 'node:http'
+import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import type { Database } from './db.ts'
 import { ApiError } from './errors.ts'
+import { RateLimit } from './limits.ts'
 import { transaction } from './server-store.ts'
 
 export interface DiscordConfig {
@@ -29,14 +31,30 @@ async function discordJson(response: Response, code: string): Promise<unknown> {
   return response.json()
 }
 
-export interface AuthEnvironment {
-  Variables: { user: { id: string; username: string }; sessionExpiresAt: Date }
+function clientAddress(c: Context, header?: string) {
+  // Use a proxy header only when the deployment says the proxy sets it.
+  const forwarded = header ? c.req.header(header)?.split(',')[0]?.trim() : undefined
+  if (forwarded) return forwarded.slice(0, 64)
+  const incoming = (c.env as { incoming?: IncomingMessage } | undefined)?.incoming
+  return incoming?.socket.remoteAddress ?? 'unknown'
 }
 
-export function authRoutes(config: DiscordConfig, db: Database, request = fetch) {
+export interface AuthEnvironment {
+  Variables: { user: { id: string; username: string }; sessionExpiresAt: Date; sessionTokenHash: string }
+}
+
+export function authRoutes(config: DiscordConfig, db: Database, request = fetch, clientIpHeader?: string) {
   const app = new Hono<AuthEnvironment>()
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store')
+    await next()
+  })
+
+  // Limit OAuth requests per client and in total, which also bounds calls to Discord.
+  const oauthLimit = new RateLimit(60_000, 20, 600)
+  // Matches /auth/discord and /auth/discord/callback.
+  app.use('/auth/discord/*', async (c, next) => {
+    oauthLimit.hit(clientAddress(c, clientIpHeader))
     await next()
   })
 
@@ -124,6 +142,7 @@ export function authRoutes(config: DiscordConfig, db: Database, request = fetch)
         }
         c.set('user', { id, username })
         c.set('sessionExpiresAt', expires_at)
+        c.set('sessionTokenHash', hash(session))
         return next()
       }
     }

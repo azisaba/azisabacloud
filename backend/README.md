@@ -9,7 +9,8 @@ mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/002_serve
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/003_file_operations.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/004_database_storage.sql
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/005_restart.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/006_server_id.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/006_file_leases.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/007_server_id.sql
 pnpm typecheck
 pnpm start
 ```
@@ -90,6 +91,15 @@ pnpm generate-catalog --output catalog.next.json \
 | `OPERATION_TIMEOUT_SECONDS` | readiness・削除待ちの各段階の上限。既定値は 600 秒 |
 | `GAME_TERMINATION_GRACE_SECONDS` | ワールド保存を待つ猶予。既定値は 120 秒 |
 | `FILE_MAX_BYTES` | 1 ファイルのアップロード・ダウンロード上限。既定値は 64 MiB |
+| `WORKER_CONCURRENCY` | ワーカーが並行して実行する操作数。既定値は 4。同じユーザーの操作は同時に 1 つまで |
+| `MAX_SERVERS_PER_USER` | 1 ユーザーが所有できるサーバー数。既定値は 3 |
+| `MAX_DATABASES_PER_USER` | 1 ユーザーが所有するサーバー全体の専用 DB 枠数。既定値は 4 |
+| `MAX_FILE_OPERATIONS`、`MAX_FILE_OPERATIONS_PER_USER` | API プロセス全体とユーザーごとの同時ファイル操作数。既定値は 8 と 2。超過時は `429` |
+| `MAX_LOG_STREAMS`、`MAX_LOG_STREAMS_PER_USER` | 全体とユーザーごとの同時ログ配信数。既定値は 100 と 3。超過時は `429` |
+| `LOG_STREAM_MAX_SECONDS` | 1 本のログ配信を閉じるまでの秒数。既定値は 1800。フロントエンドは自動で再接続する |
+| `CLIENT_IP_HEADER` | OAuth のレート制限に使うクライアント IP ヘッダー（例: `cf-connecting-ip`）。前段のプロキシが必ず上書きする場合だけ指定する。未指定時は接続元アドレスを使う |
+| `FILES_CPU_REQUEST`、`FILES_MEMORY_REQUEST`、`FILES_CPU_LIMIT`、`FILES_MEMORY_LIMIT` | ファイル管理コンテナのリソース。既定値は 50m・64Mi・500m・256Mi |
+| `DB_SQL_*`、`DB_REDIS_*` | 専用 DB コンテナのリソース。上と同じ接尾辞で指定する。既定値は SQL が 100m・256Mi・1・1Gi、Redis が 50m・64Mi・500m・256Mi |
 
 NetworkPolicy peer の形式は次のとおりです。
 
@@ -112,9 +122,11 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 
 専用 MySQL・MariaDB の払い出し完了は、Kubernetes の readiness probe が TCP 3306 に接続できることで判定します。旧 probe のまま払い出しに失敗した SQL 枠は、新しいワーカーで再試行すると既存 StatefulSet の probe が更新されます。新しい Pod が Ready になってから払い出しを完了し、既存の PVC と接続情報を引き継ぎます。
 
+ファイル操作は DB の行ロックを転送中に保持せず、`006_file_leases.sql` のリース行を登録してから転送します。既存環境を更新する際は、マイグレーションを適用してからワーカー、API の順に更新してください。リソース上限は新規に作成する Deployment・StatefulSet に適用されます。既存サーバーに適用する場合は、対応するリソースを手動で更新してください。
+
 再起動 API を既存環境に追加する際は、`005_restart.sql` を適用し、すべてのワーカーを更新してから API を更新します。再起動は停止完了を待ってから起動する単一の操作として記録します。
 
-入力式サーバーIDを追加する際は `006_server_id.sql` を適用し、ワーカーを先に更新してから API を更新します。既存行は `server_id=NULL` のまま、既存の UUID・登録名を維持します。新規サーバーの登録名は Pod の Kuvel annotation に設定するため、Kuvel がその annotation を読む構成を確認してください。サーバーIDは所有者内で一意です。
+入力式サーバーIDを追加する際は `007_server_id.sql` を適用し、ワーカーを先に更新してから API を更新します。既存行は `server_id=NULL` のまま、既存の UUID・登録名を維持します。新規サーバーの登録名は Pod の Kuvel annotation に設定するため、Kuvel がその annotation を読む構成を確認してください。サーバーIDは所有者内で一意です。
 
 ### 本番クラスタに GHCR イメージでデプロイする
 
