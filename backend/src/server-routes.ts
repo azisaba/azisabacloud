@@ -4,7 +4,6 @@ import type { Connection, Database } from './db.ts'
 import type { Catalog } from './app.ts'
 import type { AuthEnvironment } from './auth.ts'
 import { ApiError } from './errors.ts'
-import { validateJvmOpts } from './jvm-options.ts'
 import {
   authorize, checkId, enqueue, ensureIdle, idempotent, invalid, optIn, publicServer,
   publicSlots, serverConfiguration, slots, transaction, type DatabaseStorage, type Engine, type Operation,
@@ -21,11 +20,10 @@ async function body(c: Context) {
 }
 
 function readJvmOpts(value: unknown): string {
-  const options = typeof value === 'string' ? validateJvmOpts(value) : undefined
-  if (options === undefined) {
-    throw invalid('JVM options may contain only heap, GC tuning (-XX), allowed -D properties and --add-opens/--add-exports')
+  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) {
+    throw invalid('JVM options must be a single line of up to 4096 characters without control characters')
   }
-  return options
+  return value.trim()
 }
 
 function readCustomServerJar(value: unknown): string {

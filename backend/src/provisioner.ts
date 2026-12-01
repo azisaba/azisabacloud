@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Kubernetes, sqlReadinessProbe, type Resource } from './kubernetes.ts'
-import { validateJvmOpts } from './jvm-options.ts'
 import { serverConfiguration, type DatabaseSlot, type Server } from './server-store.ts'
 import { OperationFailure, type Provisioner } from './worker.ts'
 
@@ -111,18 +110,13 @@ export class ClusterProvisioner implements Provisioner {
 
   async game(server: Server, running: boolean) {
     const { namespace, id, resource_name: name } = server
-    const { minecraft, plan, storageClass, jvmOpts: savedJvmOpts, customServerJar } = serverConfiguration(server)
-    // Re-check stored options so values saved before the allowlist existed are not applied.
-    const jvmOpts = savedJvmOpts === undefined ? undefined : validateJvmOpts(savedJvmOpts)
-    if (jvmOpts === undefined && savedJvmOpts !== undefined) {
-      throw new OperationFailure('Saved JVM options are not allowed. Update them in the server settings.')
-    }
+    const { minecraft, plan, storageClass, jvmOpts, customServerJar } = serverConfiguration(server)
     const gameSettings = {
       TYPE: customServerJar ? 'CUSTOM' : 'PAPER',
       CUSTOM_SERVER: customServerJar,
       PAPER_BUILD: customServerJar ? undefined : String(minecraft.paperBuild),
       PAPER_DOWNLOAD_URL: customServerJar ? undefined : minecraft.paperDownloadUrl,
-      JVM_OPTS: jvmOpts || undefined,
+      JVM_OPTS: jvmOpts,
     }
     // Double dollar signs to keep Kubernetes from expanding $(VAR) references.
     const gameEnv = Object.entries(gameSettings).map(([name, value]) =>

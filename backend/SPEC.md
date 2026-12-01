@@ -33,7 +33,7 @@ Web API と操作ワーカーをクラスタ内で稼働させる。ブラウザ
 - **Kuvel `3.1.0-alpha.5`** で既存 Velocity に動的登録する。StatefulSet の Pod テンプレートに、導入済み Kuvel が監視する discovery ラベルと登録名のラベルまたは annotation を付ける。登録名は表示名と分け、サーバー ID 由来の一意な名前を保存する。`velocity.toml` の編集は不要。公開 README では `kuvel.azisaba.net/enable-server-discovery` と `kuvel.azisaba.net/preferred-server-name` が既定として案内されている。指定版固有のキー、接尾辞、登録・解除のタイミングは実環境の受け入れテストで確認する。[Kuvel の公開仕様](https://github.com/AzisabaNetwork/Kuvel#enable-service-discovery-on-the-minecraft-servers)
 - Paper 側で modern forwarding を有効にし、既存 Velocity と共有シークレットを一致させる。Paper の設定ファイルの形式は対象バージョンに合わせる。ゲームポートへの接続元は既存 Velocity に限定し、RCON はパネルのバックエンドに限定する。共有シークレットはファイル管理の公開範囲から除外する。ゲーム側から共有シークレットを読み取れるため、初版のプラグイン実行は信頼済みの内部利用者を前提とする。
 
-- サーバー作成時の `jvmOpts` は、制御文字を含まない4,096文字以下の1行の文字列とする。`manage` 権限だけでコマンド実行やコード読み込みができないよう、許可リストに一致するオプションだけを受け付ける（`-Xms`・`-Xmx`・`-Xss`・`-Xmn`、`-XX:+/-フラグ`、数値を値に取る `-XX:名前=値`、Paper・Minecraft・文字コード向けの一部の `-D` プロパティ、`--add-opens`・`--add-exports`）。`-XX:OnOutOfMemoryError`、`-XX:OnError`、`-javaagent`、`-agentpath`、`@引数ファイル` などは拒否する。保存済みの値も起動時に再検証し、許可されない場合は起動を失敗させる。前後の空白を除いて設定を保存し、ゲームコンテナの `JVM_OPTS` に渡す。省略または空欄の場合はコンテナの既定値を使用する。作成済みサーバーでは管理権限を持つ利用者が変更でき、停止後の次回起動時に反映する。保存時に稼働中のゲームを再起動しない。
+- サーバー作成時の `jvmOpts` は、制御文字を含まない4,096文字以下の1行の文字列とする。前後の空白を除いて設定を保存し、ゲームコンテナの `JVM_OPTS` に渡す。省略または空欄の場合はコンテナの既定値を使用する。作成済みサーバーでは管理権限を持つ利用者が変更でき、停止後の次回起動時に反映する。保存時に稼働中のゲームを再起動しない。
 
 ## 5. 専用 DB
 
