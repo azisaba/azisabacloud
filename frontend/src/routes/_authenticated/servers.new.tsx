@@ -25,6 +25,7 @@ function NewServer() {
   const navigate = useNavigate()
   const post = useIdempotentPost()
   const [name, setName] = useState('')
+  const [serverId, setServerId] = useState('')
   const [version, setVersion] = useState('')
   const [planId, setPlanId] = useState('')
   const [jvmOpts, setJvmOpts] = useState('')
@@ -68,6 +69,7 @@ function NewServer() {
     try {
       const { operationId } = await post('/servers', {
         name: trimmed,
+        serverId,
         minecraftVersion: version,
         planId,
         ...(customServerJar.trim()
@@ -100,6 +102,19 @@ function NewServer() {
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>サーバーID</span>
+            <Input
+              required
+              maxLength={16}
+              pattern={'[a-zA-Z0-9_\\-]{1,16}'}
+              value={serverId}
+              onChange={(event) => setServerId(event.target.value)}
+            />
+            <span className="text-muted-foreground">
+              半角英数字、ハイフン、アンダースコアで1〜16文字
+            </span>
           </label>
           <label className="block space-y-1 text-sm">
             <span>Minecraft バージョン</span>
