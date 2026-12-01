@@ -69,8 +69,8 @@ interface WorkloadType<Config> {
 
 **既存データの移行は 2 段階で行う。**
 
-1. `007_workloads.sql`：列とテーブルを追加し、`configuration` を `spec` と `type_config` に、`minecraft_version` と `velocity_name` を `minecraft_servers` に写す。新しいコードは新しい列だけを読む。
-2. 次のリリースの `008`：旧列（`configuration`、`minecraft_version`、`velocity_name`）を削除する。
+1. `006_workloads.sql`：列とテーブルを追加し、`configuration` を `spec` と `type_config` に、`minecraft_version` と `velocity_name` を `minecraft_servers` に写す。新しいコードは新しい列だけを読む。
+2. 次のリリースの `007`：旧列（`configuration`、`minecraft_version`、`velocity_name`）を削除する。
 
 ## 5. 払い出し
 
@@ -167,7 +167,7 @@ interface WorkloadType<Config> {
 | 作業 | 内容 | 工数（人日） |
 | --- | --- | --- |
 | 種別ドライバの仕組みと Minecraft の移植 | `src/types/`、Provisioner の共通化、既存 `game()` の分解 | 2〜3 |
-| データ移行 | `007`、`008`、store、型 | 1〜1.5 |
+| データ移行 | `006`、`007`、store、型 | 1〜1.5 |
 | `container` 種別 | 検証、組み立て、digest の解決、プリセット | 1.5〜2 |
 | env と秘密 env（全種別） | API、Secret、予約名 | 1 |
 | 起動時のテンプレート置き換え | `updateGameEnvironment` の置き換え、ラベルの移行 | 1 |
