@@ -11,7 +11,10 @@ import { ClusterProvisioner } from './provisioner.ts'
 import { sendRconCommand } from './rcon.ts'
 import { authorize, checkId, invalid, lockFileOperations, slots, transaction, type Server } from './server-store.ts'
 
-const unavailable = () => new ApiError(502, 'runtime_unavailable', 'Server service is unavailable')
+const unavailable = (reason?: string, cause?: unknown) =>
+  new ApiError(502, 'runtime_unavailable', 'Server service is unavailable', {
+    cause: reason ? Object.assign(new Error(reason, { cause }), { code: reason }) : cause,
+  })
 const conflict = (message: string) => new ApiError(409, 'server_state_conflict', message)
 
 const pluginJarName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.jar$/
@@ -29,9 +32,9 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
   const host = (server: Server, suffix = '') => `${server.resource_name}${suffix}.${server.namespace}.svc.${domain}`
   async function secret(server: Server, suffix = '') {
     const resource = await kube.get(server.namespace, 'secrets', server.resource_name + suffix)
-    if (!resource) throw unavailable()
+    if (!resource) throw unavailable('runtime_secret_missing')
     const value = kube.verify(resource, server.id).data?.password
-    if (!value) throw unavailable()
+    if (!value) throw unavailable('runtime_secret_password_missing')
     return Buffer.from(value, 'base64').toString()
   }
 
@@ -185,13 +188,15 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
         method: c.req.method, signal,
         headers: { Authorization: 'Bearer ' + await secret(server, '-files') },
         body: upload ? Buffer.from(upload) : undefined,
-      }).catch(() => { throw unavailable() })
+      }).catch((error: unknown) => { throw unavailable('file_service_connection_failed', error) })
       if (response.status === 204) return c.body(null, 204)
       if (![200, 400, 403, 404, 409, 413].includes(response.status)) {
         await response.body?.cancel()
-        throw unavailable()
+        throw unavailable('file_service_bad_status', Object.assign(new Error(), { status: response.status }))
       }
-      const contents = await response.arrayBuffer()
+      const contents = await response.arrayBuffer().catch((error: unknown) => {
+        throw unavailable('file_service_response_failed', error)
+      })
       const mime = response.headers.get('Content-Type') === 'application/json' ? 'application/json' : 'application/octet-stream'
       return new Response(contents, {
         status: response.status,
