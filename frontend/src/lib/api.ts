@@ -175,11 +175,18 @@ function clearSession() {
   verifiedUser = undefined
   sessionRevision++
 
+  removeStoredOperations('sessionStorage')
+  removeStoredOperations('localStorage')
+}
+
+export function removeStoredOperations(
+  kind: 'localStorage' | 'sessionStorage',
+) {
   try {
-    for (let index = sessionStorage.length - 1; index >= 0; index--) {
-      const key = sessionStorage.key(index)
-      if (key?.startsWith('azisabacloud:operations:'))
-        sessionStorage.removeItem(key)
+    const storage = window[kind]
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index)
+      if (key?.startsWith('azisabacloud:operations:')) storage.removeItem(key)
     }
   } catch {
     // Storage may be unavailable in a restricted browser context.

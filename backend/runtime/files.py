@@ -188,15 +188,20 @@ class Handler(BaseHTTPRequestHandler):
             if info.st_size > LIMIT:
                 self.error(413, "file_too_large", "File exceeds the download limit")
                 return
-            contents = source.read(LIMIT + 1)
-            if len(contents) > LIMIT:
-                self.error(413, "file_too_large", "File exceeds the download limit")
-                return
+            # Stream the file in chunks so concurrent downloads do not hold whole files in memory.
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(len(contents)))
+            self.send_header("Content-Length", str(info.st_size))
             self.end_headers()
-            self.wfile.write(contents)
+            remaining = info.st_size
+            while remaining:
+                chunk = source.read(min(remaining, 65536))
+                if not chunk:
+                    # The file shrank. Close the connection so the client sees a short body.
+                    self.close_connection = True
+                    return
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
     def upload(self, directory, name, *, exclusive=False):
         length = int(self.headers.get("Content-Length", "-1"))

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Kubernetes, sqlReadinessProbe, type Resource } from './kubernetes.ts'
+import { validateJvmOpts } from './jvm-options.ts'
 import { serverConfiguration, type DatabaseSlot, type Server } from './server-store.ts'
 import { OperationFailure, type Provisioner } from './worker.ts'
 
@@ -22,6 +23,9 @@ export interface RuntimeConfig {
   operationTimeoutMs: number
   terminationGraceSeconds: number
   fileMaxBytes: number
+  filesResources: ContainerResources
+  sqlResources: ContainerResources
+  redisResources: ContainerResources
   kuvelNameKind: 'label' | 'annotation'
   kuvelNoSuffixKey: string
   kuvelInitialServer: boolean
@@ -29,6 +33,16 @@ export interface RuntimeConfig {
   panelPeer: NetworkPeer
   velocityPeer: NetworkPeer
   databaseAdminPeers: NetworkPeer[]
+}
+
+export interface ResourceQuantities {
+  cpu: string
+  memory: string
+}
+
+export interface ContainerResources {
+  requests: ResourceQuantities
+  limits: ResourceQuantities
 }
 
 export interface NetworkPeer {
@@ -97,13 +111,18 @@ export class ClusterProvisioner implements Provisioner {
 
   async game(server: Server, running: boolean) {
     const { namespace, id, resource_name: name } = server
-    const { minecraft, plan, storageClass, jvmOpts, customServerJar } = serverConfiguration(server)
+    const { minecraft, plan, storageClass, jvmOpts: savedJvmOpts, customServerJar } = serverConfiguration(server)
+    // Re-check stored options so values saved before the allowlist existed are not applied.
+    const jvmOpts = savedJvmOpts === undefined ? undefined : validateJvmOpts(savedJvmOpts)
+    if (jvmOpts === undefined && savedJvmOpts !== undefined) {
+      throw new OperationFailure('Saved JVM options are not allowed. Update them in the server settings.')
+    }
     const gameSettings = {
       TYPE: customServerJar ? 'CUSTOM' : 'PAPER',
       CUSTOM_SERVER: customServerJar,
       PAPER_BUILD: customServerJar ? undefined : String(minecraft.paperBuild),
       PAPER_DOWNLOAD_URL: customServerJar ? undefined : minecraft.paperDownloadUrl,
-      JVM_OPTS: jvmOpts,
+      JVM_OPTS: jvmOpts || undefined,
     }
     // Double dollar signs to keep Kubernetes from expanding $(VAR) references.
     const gameEnv = Object.entries(gameSettings).map(([name, value]) =>
@@ -137,6 +156,7 @@ export class ClusterProvisioner implements Provisioner {
             name: 'files', image: this.config.filesImage, args: ['files'],
             env: [secretEnv('FILE_TOKEN', files), env('FILE_MAX_BYTES', String(this.config.fileMaxBytes))],
             ports: [{ name: 'http', containerPort: 8080 }],
+            resources: this.config.filesResources,
             readinessProbe: { tcpSocket: { port: 'http' }, periodSeconds: 2 },
             volumeMounts: [{ name: 'data', mountPath: '/data' }],
           }],
@@ -194,8 +214,15 @@ export class ClusterProvisioner implements Provisioner {
 
   private async setGameScale(server: Server, running: boolean) {
     await this.kube.scale(server.namespace, server.resource_name, server.id, Number(running))
-    await this.wait(async () => (await this.observe(server, running)) === (running ? 'running' : 'stopped'),
-      running ? 'Minecraft did not become ready' : 'Minecraft Pod did not terminate')
+    // Evaluate failures against the in-progress state, not a previous error.
+    const current = { ...server, observed_state: running ? 'starting' : 'stopping' }
+    await this.wait(async () => {
+      const state = await this.observe(current, running)
+      // A crash-looping or unpullable server never becomes ready. Fail now instead
+      // of holding a worker slot until the operation timeout.
+      if (running && state === 'error') throw new OperationFailure('Minecraft failed to start')
+      return state === (running ? 'running' : 'stopped')
+    }, running ? 'Minecraft did not become ready' : 'Minecraft Pod did not terminate')
   }
 
   async observe(server: Server, running = server.desired_state === 'running') {
@@ -259,6 +286,7 @@ export class ClusterProvisioner implements Provisioner {
             ],
             ...(redis ? { command: ['sh', '-ec'], args: ['exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$DB_PASSWORD"'] } : {}),
             ports: [{ name: 'database', containerPort: port }],
+            resources: redis ? this.config.redisResources : this.config.sqlResources,
             volumeMounts: [{ name: 'data', mountPath }],
             readinessProbe: redis
               ? { exec: { command: ['sh', '-ec', 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli ping | grep -qx PONG'] }, periodSeconds: 5 }

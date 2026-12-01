@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Catalog } from './app.ts'
-import type { NetworkPeer, RuntimeConfig } from './provisioner.ts'
+import type { ContainerResources, NetworkPeer, ResourceQuantities, RuntimeConfig } from './provisioner.ts'
 import type { Placement } from './server-store.ts'
 
 export function required(name: string): string {
@@ -32,6 +32,46 @@ function peer(value: unknown): NetworkPeer {
     throw new Error('NetworkPolicy peers require namespace and pod matchLabels')
   }
   return { namespaceSelector: value.namespaceSelector, podSelector: value.podSelector } as NetworkPeer
+}
+
+const quantity = /^\d+(?:\.\d+)?(?:m|[KMGTPE]i?)?$/
+
+function resources(prefix: string, requests: ResourceQuantities, limits: ResourceQuantities): ContainerResources {
+  const read = (name: string, fallback: string) => {
+    const value = process.env[name]?.trim() || fallback
+    if (!quantity.test(value) || !(parseFloat(value) > 0)) throw new Error('Invalid ' + name)
+    return value
+  }
+  return {
+    requests: { cpu: read(prefix + '_CPU_REQUEST', requests.cpu), memory: read(prefix + '_MEMORY_REQUEST', requests.memory) },
+    limits: { cpu: read(prefix + '_CPU_LIMIT', limits.cpu), memory: read(prefix + '_MEMORY_LIMIT', limits.memory) },
+  }
+}
+
+export interface ApiLimits {
+  serversPerUser: number
+  databaseSlotsPerUser: number
+  fileOperations: number
+  fileOperationsPerUser: number
+  logStreams: number
+  logStreamsPerUser: number
+  logStreamSeconds: number
+  clientIpHeader?: string
+}
+
+export function apiLimits(): ApiLimits {
+  const clientIpHeader = process.env.CLIENT_IP_HEADER?.trim().toLowerCase() || undefined
+  if (clientIpHeader && !/^[a-z0-9-]{1,64}$/.test(clientIpHeader)) throw new Error('Invalid CLIENT_IP_HEADER')
+  return {
+    serversPerUser: integer('MAX_SERVERS_PER_USER', 3, 0, 1000),
+    databaseSlotsPerUser: integer('MAX_DATABASES_PER_USER', 4, 0, 2000),
+    fileOperations: integer('MAX_FILE_OPERATIONS', 8, 1, 256),
+    fileOperationsPerUser: integer('MAX_FILE_OPERATIONS_PER_USER', 2, 1, 64),
+    logStreams: integer('MAX_LOG_STREAMS', 100, 1, 10000),
+    logStreamsPerUser: integer('MAX_LOG_STREAMS_PER_USER', 3, 1, 100),
+    logStreamSeconds: integer('LOG_STREAM_MAX_SECONDS', 1800, 60, 43200),
+    clientIpHeader,
+  }
 }
 
 export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig; domain: string } {
@@ -68,6 +108,9 @@ export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig;
     operationTimeoutMs: integer('OPERATION_TIMEOUT_SECONDS', 600, 10, 3600) * 1000,
     terminationGraceSeconds: integer('GAME_TERMINATION_GRACE_SECONDS', 120, 30, 600),
     fileMaxBytes: integer('FILE_MAX_BYTES', 64 * 1024 * 1024, 1, 256 * 1024 * 1024),
+    filesResources: resources('FILES', { cpu: '50m', memory: '64Mi' }, { cpu: '500m', memory: '256Mi' }),
+    sqlResources: resources('DB_SQL', { cpu: '100m', memory: '256Mi' }, { cpu: '1', memory: '1Gi' }),
+    redisResources: resources('DB_REDIS', { cpu: '50m', memory: '64Mi' }, { cpu: '500m', memory: '256Mi' }),
     panelPeer: peer(JSON.parse(required('PANEL_PEER'))),
     velocityPeer: peer(JSON.parse(required('VELOCITY_PEER'))),
     databaseAdminPeers: dbPeers.map(peer),
@@ -102,7 +145,6 @@ export function validateCatalog(catalog: Catalog): Catalog {
     series.add(family)
   }
   const ids = new Set<string>()
-  const quantity = /^\d+(?:\.\d+)?(?:m|[KMGTPE]i?)?$/
   for (const plan of catalog.plans) {
     if (typeof plan.id !== 'string' || !plan.id || ids.has(plan.id)
       || ![plan.cpu, plan.memory, plan.storage].every((value) => typeof value === 'string' && quantity.test(value) && parseFloat(value) > 0)) {
