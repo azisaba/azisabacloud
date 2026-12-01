@@ -1,0 +1,64 @@
+name: Publish container images
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm install --global pnpm@10
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build backend and runtime images
+        run: |
+          image_root="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="sha-${GITHUB_SHA}"
+          source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+
+          docker build --tag "azisabacloud-backend-base:$tag" backend
+          context=$(mktemp -d)
+          cp -a backend/dist "$context/dist"
+          printf 'FROM azisabacloud-backend-base:%s\nCOPY dist /app/dist\n' "$tag" > "$context/Dockerfile"
+
+          docker build \
+            --label "org.opencontainers.image.source=$source_url" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image_root/backend:$tag" "$context"
+          docker build \
+            --label "org.opencontainers.image.source=$source_url" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image_root/runtime:$tag" backend/runtime
+
+      - name: Publish to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image_root="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="sha-${GITHUB_SHA}"
+          docker push "$image_root/backend:$tag"
+          docker push "$image_root/runtime:$tag"
+
+          printf '### Published images\n\n- `%s/backend:%s`\n- `%s/runtime:%s`\n' \
+            "$image_root" "$tag" "$image_root" "$tag" >> "$GITHUB_STEP_SUMMARY"
