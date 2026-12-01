@@ -101,6 +101,10 @@ function Files({
   const [pluginPresets, setPluginPresets] = useState<Array<string>>([])
   const [entries, setEntries] = useState<Array<Entry>>()
   const [attempt, setAttempt] = useState(0)
+  const [pluginDirectory, setPluginDirectory] = useState<{
+    attempt: number
+    entries?: Array<Entry>
+  }>()
   const [listingError, setListingError] = useState('')
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
@@ -132,6 +136,21 @@ function Files({
     return `/servers/${serverId}/files?${new URLSearchParams({ path: targetPath, ...options })}`
   }
   const listingUrl = url(path)
+  const pluginDirectoryUrl = url('plugins')
+  const pluginEntries =
+    path === 'plugins'
+      ? listingError
+        ? undefined
+        : entries
+      : pluginDirectory?.attempt === attempt
+        ? pluginDirectory.entries
+        : undefined
+  const pluginEntriesByName = new Map(
+    pluginEntries?.map((entry) => [entry.name, entry]),
+  )
+  const installableSelection = selectedPlugins.filter(
+    (name) => !pluginEntriesByName.has(name),
+  )
 
   useEffect(() => {
     if (path && path !== 'plugins') return
@@ -147,12 +166,35 @@ function Files({
     return () => controller.abort()
   }, [path, serverId])
 
+  useEffect(() => {
+    if (path || !pluginPresets.length) return
+    const controller = new AbortController()
+    void api<Directory>(pluginDirectoryUrl, { signal: controller.signal }).then(
+      (directory) => {
+        if (controller.signal.aborted) return
+        setPluginDirectory({
+          attempt,
+          entries: directory.entries,
+        })
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return
+        setPluginDirectory({
+          attempt,
+          entries:
+            error instanceof ApiError && error.status === 404 ? [] : undefined,
+        })
+      },
+    )
+    return () => controller.abort()
+  }, [attempt, path, pluginDirectoryUrl, pluginPresets.length])
+
   async function installSelectedPlugins() {
-    if (unavailable || !selectedPlugins.length) return
+    if (unavailable || !installableSelection.length) return
     await perform(async () => {
       const installed: Array<string> = []
       const failures: Array<string> = []
-      for (const name of selectedPlugins) {
+      for (const name of installableSelection) {
         try {
           await api<void>(url(name, { action: 'install-plugin' }), {
             method: 'POST',
@@ -172,7 +214,10 @@ function Files({
         )
         refresh()
       }
-      if (failures.length) setFailure(failures.join('\n'))
+      if (failures.length) {
+        setFailure(failures.join('\n'))
+        if (!installed.length) refresh()
+      }
     })
   }
 
@@ -581,29 +626,40 @@ function Files({
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-72 max-w-[calc(100vw-2rem)]">
                 <div className="max-h-64 overflow-y-auto">
-                  {pluginPresets.map((name) => (
-                    <DropdownMenuCheckboxItem
-                      key={name}
-                      checked={selectedPlugins.includes(name)}
-                      closeOnClick={false}
-                      onCheckedChange={(checked) =>
-                        setSelectedPlugins((names) =>
-                          checked
-                            ? [...names, name]
-                            : names.filter((item) => item !== name),
-                        )
-                      }
-                    >
-                      <span className="min-w-0 break-all">{name}</span>
-                    </DropdownMenuCheckboxItem>
-                  ))}
+                  {pluginPresets.map((name) => {
+                    const existing = pluginEntriesByName.get(name)
+                    return (
+                      <DropdownMenuCheckboxItem
+                        key={name}
+                        checked={!existing && selectedPlugins.includes(name)}
+                        disabled={Boolean(existing)}
+                        closeOnClick={false}
+                        onCheckedChange={(checked) =>
+                          setSelectedPlugins((names) =>
+                            checked
+                              ? [...names, name]
+                              : names.filter((item) => item !== name),
+                          )
+                        }
+                      >
+                        <span className="min-w-0 break-all">{name}</span>
+                        {existing && (
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {existing.type === 'file'
+                              ? '導入済み'
+                              : '同名フォルダ'}
+                          </span>
+                        )}
+                      </DropdownMenuCheckboxItem>
+                    )
+                  })}
                 </div>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  disabled={!selectedPlugins.length || unavailable}
+                  disabled={!installableSelection.length || unavailable}
                   onClick={() => void installSelectedPlugins()}
                 >
-                  選択した {selectedPlugins.length} 件をコピー
+                  選択した {installableSelection.length} 件をコピー
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
