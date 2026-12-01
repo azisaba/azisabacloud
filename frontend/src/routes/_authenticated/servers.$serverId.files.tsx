@@ -17,8 +17,10 @@ import {
 import { Button } from '#/components/ui/button'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '#/components/ui/dropdown-menu'
 import { Input } from '#/components/ui/input'
@@ -94,6 +96,7 @@ function Files({
   path: string
   deleting: boolean
 }) {
+  const [selectedPlugins, setSelectedPlugins] = useState<Array<string>>([])
   const [pluginPresets, setPluginPresets] = useState<Array<string>>([])
   const [entries, setEntries] = useState<Array<Entry>>()
   const [attempt, setAttempt] = useState(0)
@@ -142,15 +145,32 @@ function Files({
     return () => controller.abort()
   }, [path, serverId])
 
-  async function installPlugin(name: string) {
+  async function installSelectedPlugins() {
+    if (unavailable || !selectedPlugins.length) return
     await perform(async () => {
-      await api<void>(url(name, { action: 'install-plugin' }), {
-        method: 'POST',
-      })
-      setMessage(
-        `${name} を plugins フォルダに追加しました。次回起動時に読み込まれます。`,
+      const installed: Array<string> = []
+      const failures: Array<string> = []
+      for (const name of selectedPlugins) {
+        try {
+          await api<void>(url(name, { action: 'install-plugin' }), {
+            method: 'POST',
+          })
+          installed.push(name)
+        } catch (error) {
+          failures.push(`${name} — ${fileError(error)}`)
+          if (error instanceof ApiError && error.status === 401) break
+        }
+      }
+      setSelectedPlugins((names) =>
+        names.filter((name) => !installed.includes(name)),
       )
-      refresh()
+      if (installed.length) {
+        setMessage(
+          `${installed.join('、')} を plugins フォルダに追加しました。次回起動時に読み込まれます。`,
+        )
+        refresh()
+      }
+      if (failures.length) setFailure(failures.join('\n'))
     })
   }
 
@@ -500,15 +520,32 @@ function Files({
               >
                 プラグインを導入
               </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                {pluginPresets.map((name) => (
-                  <DropdownMenuItem
-                    key={name}
-                    onClick={() => void installPlugin(name)}
-                  >
-                    {name}
-                  </DropdownMenuItem>
-                ))}
+              <DropdownMenuContent className="w-72 max-w-[calc(100vw-2rem)]">
+                <div className="max-h-64 overflow-y-auto">
+                  {pluginPresets.map((name) => (
+                    <DropdownMenuCheckboxItem
+                      key={name}
+                      checked={selectedPlugins.includes(name)}
+                      closeOnClick={false}
+                      onCheckedChange={(checked) =>
+                        setSelectedPlugins((names) =>
+                          checked
+                            ? [...names, name]
+                            : names.filter((item) => item !== name),
+                        )
+                      }
+                    >
+                      <span className="min-w-0 break-all">{name}</span>
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={!selectedPlugins.length || unavailable}
+                  onClick={() => void installSelectedPlugins()}
+                >
+                  選択した {selectedPlugins.length} 件をコピー
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -536,6 +573,16 @@ function Files({
             {uploadProgress.saving ? 'サーバーに保存中…' : '送信中…'}
           </p>
         </div>
+      )}
+      {busy && !uploadProgress && <p role="status">処理中…</p>}
+      {message && <p role="status">{message}</p>}
+      {failure && (
+        <p
+          role="alert"
+          className="whitespace-pre-line break-all text-sm text-destructive"
+        >
+          {failure}
+        </p>
       )}
       {newFolder !== null && (
         <form
@@ -735,13 +782,6 @@ function Files({
             </Button>
           </div>
         </section>
-      )}
-      {busy && !uploadProgress && <p role="status">処理中…</p>}
-      {message && <p role="status">{message}</p>}
-      {failure && (
-        <p role="alert" className="text-sm text-destructive">
-          {failure}
-        </p>
       )}
       <dialog
         ref={transferDialog}
