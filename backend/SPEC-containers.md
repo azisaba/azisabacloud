@@ -126,21 +126,46 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 | `idempotency_keys.scope` の `create` | `container:create` |
 
 - マイグレーションは `006_containers.sql` の 1 本とする。テーブルと列の名前変更、`configuration` の分割、`minecraft_containers` への移し替えを行う。旧コードと新コードは同時に動かせないため、**短い停止時間を設けてデプロイする**（Web API とワーカーを止める → マイグレーション → 新しい版を起動）。
-- Kubernetes の所有ラベル `azisabacloud.net/server` は、既存リソースの所有確認に使っているため**キー名を変えない**（利用者からは見えない）。新しいコンテナの Kubernetes 名は `ct-<UUID の16進>` とし、既存の `mc-…` は保存済みの名前をそのまま使う。
-- コンポーネントラベル `game` は、新しいコンテナでは `main` にする。既存の Minecraft は、次の起動でテンプレートを置き換えるとき（6章）に移す。
+- 新しいコンテナの Kubernetes 名は `ct-<UUID の16進>` とする。既存の `mc-…` は保存済みの名前をそのまま使う（PVC の名前は変えられず、変えるにはデータのコピーが必要なため）。
+- `containers.label_schema`（`tinyint`。1 は旧ラベル、2 は新ラベル）で、Kubernetes リソースのラベルの世代を記録する。既存の行は 1、新しいコンテナは 2 とする。
+
+### 5.1 Kubernetes のラベル
+
+| キー | 値 | selector に含めるか | 旧ラベル |
+| --- | --- | --- | --- |
+| `azisabacloud.net/container` | コンテナ ID（所有の確認に使う） | 含める | `azisabacloud.net/server` |
+| `azisabacloud.net/component` | `main`、`files`、`sql`、`redis` | 含める | `game`、`files`、`sql`、`redis` |
+| `azisabacloud.net/template` | テンプレート ID、またはカスタムの場合は `custom` | 含めない | なし |
+| `azisabacloud.net/network-profile` | `internet`、`game` | 含めない | なし（Terraform は `component=game` を対象にしていた） |
+| `app.kubernetes.io/managed-by` | `azisabacloud` | 含めない | なし |
+
+selector には、変わることのない `container` と `component` だけを入れる。テンプレートとプロファイルは Pod テンプレートのラベルにだけ付け、後から変えられるようにする。
+
+### 5.2 ラベルの移行
+
+StatefulSet と Deployment の `selector` は変更できないため、旧ラベルのワークロードは作り直して移行する。PVC はワークロードと別に作っているので、作り直してもデータは失われない。
+
+- **移行のタイミング**：`label_schema = 1` のコンテナは、**次の起動操作（start、restart）の中で**移行する。稼働中のコンテナを強制的に止めることはしない。
+- **移行の手順**（ワーカーが 1 つの操作の中で行い、途中で失敗しても同じ手順を再開できるようにする）：
+  1. メインの StatefulSet が停止していることを確認する（restart では停止の後）
+  2. PVC、Secret、Service、NetworkPolicy のラベルを新しいものに付け替える（metadata は変更できる）。Service の selector も新ラベルに変える
+  3. ファイル管理の Deployment、DB 枠の StatefulSet、メインの StatefulSet を、新ラベルで削除して作り直す。DB は作り直しの間だけ短く止まる
+  4. `label_schema = 2` を記録してから、通常の起動処理に進む
+- **移行期間中の互換**：所有の確認は新旧どちらのキーも受け付ける。DB の NetworkPolicy は新旧どちらのメインコンテナからの接続も許可する。Terraform の egress は `component=game` と `network-profile=game` の両方を対象にする。
+- **互換処理の削除**：すべての行が `label_schema = 2` になったことを確認したら、次のリリースで旧ラベル用の互換処理と、Terraform の旧 selector を削除する。止まったままのコンテナが残っている場合は、管理者が起動か削除を促す。移行だけを行う管理者向けの操作を用意してもよい。
 
 ## 6. 払い出し
 
 - すべてのコンテナで、**StatefulSet（`replicas` は 0 か 1）、RWX PVC、ファイル管理 Deployment、`<name>-env` Secret、コンテナ単位の NetworkPolicy** を作る。作成直後は停止状態とする。
 - Pod は、コンテナ仕様とプロファイルから組み立て、管理テンプレートの追加分を重ねて作る。共通の組み立てで入れるもの：securityContext、`automountServiceAccountToken: false`、`enableServiceLinks: false`、プランのリソース、PVC、`envFrom`（秘密 env）、DB の接続情報、ラベル。
-- **起動時の反映**：起動操作では、停止中の StatefulSet について、組み立て直した Pod テンプレートと現在のテンプレートを比べ、差分があればテンプレート全体を置き換えてから scale する（既存の `updateGameEnvironment` はこの仕組みに置き換える）。設定変更は保存しても稼働中のコンテナを再起動せず、次の起動で反映する。
+- **起動時の反映**：起動操作では、必要ならまずラベルを移行し（5.2）、そのうえで停止中の StatefulSet について、組み立て直した Pod テンプレートと現在のテンプレートを比べ、差分があればテンプレート全体を置き換えてから scale する（既存の `updateGameEnvironment` はこの仕組みに置き換える）。設定変更は保存しても稼働中のコンテナを再起動せず、次の起動で反映する。
 - **イメージの固定**：利用者が指定したイメージは、次の起動前に `crane digest` で digest に解決して保存する。管理テンプレートが決めるイメージはドライバに従う（`minecraft` は従来どおりタグを使う）。
 - **状態判定**：起動完了はメインコンテナの Ready で判定する（probe は管理テンプレートだけが設定する）。停止完了は Pod の終了で判定する。`CrashLoopBackOff`、イメージ取得の失敗、設定エラーは `error` とする。
 - env の値に含まれる `$` はエスケープし、`$(VAR)` が展開されないようにする。ファイル管理サービスは、コンテナと同じ UID・GID で動かす。
 
 ## 7. 専用 DB 枠と秘密 env
 
-- **DB 枠**：すべてのコンテナで、SQL 枠と Redis 枠を opt-in できる。DB はコンテナと同じ Namespace に作り、securityContext はプロファイルに従う（`restricted` では UID・GID・fsGroup 999）。接続を許可するのは、自分のコンテナ（`component=main`。移行期間中は `game` も）からだけとする。
+- **DB 枠**：すべてのコンテナで、SQL 枠と Redis 枠を opt-in できる。DB はコンテナと同じ Namespace に作り、securityContext はプロファイルに従う（`restricted` では UID・GID・fsGroup 999）。接続を許可するのは、自分のメインコンテナ（`component=main`。移行期間中は旧ラベルの `game` も）からだけとする。
 - **接続情報の注入**：`AZCLOUD_SQL_HOST`、`AZCLOUD_SQL_PORT`、`AZCLOUD_SQL_DATABASE`、`AZCLOUD_SQL_USER`、`AZCLOUD_SQL_PASSWORD`、`AZCLOUD_REDIS_HOST`、`AZCLOUD_REDIS_PORT`、`AZCLOUD_REDIS_PASSWORD` を、次の起動時に注入する。パスワードは Secret 参照で渡す。
 - **秘密 env**：値は `<name>-env` Secret にだけ保存する。API は名前だけを返し、値は応答、ログ、操作履歴に含めない。
 
@@ -180,7 +205,7 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 
 - Namespace `containers-azisabacloud` を追加し、PSA ラベル（`enforce: restricted`）、default-deny、network プロファイルごとの egress、パネル用の Role と RoleBinding を設定する。
 - egress の規則は、Pod のラベル `azisabacloud.net/network-profile` を対象に、プロファイル単位で Terraform が管理する。
-- Role では `secrets` に `patch` を追加する。`pods/exec` は付けない。
+- Role では、`secrets` の `patch`（秘密 env の書き込み用）と、`persistentvolumeclaims`、`services`、`networkpolicies` の `patch`（ラベルの移行用）を追加する。`pods/exec` は付けない。
 - 設定値：`CONTAINER_NAMESPACES`（security プロファイルから Namespace への対応表）、`EGRESS_DENY_EXTRA_CIDRS`。
 
 ## 10. フロントエンド
@@ -198,14 +223,15 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 | テンプレートの仕組みと Minecraft の移植 | `src/templates/`、プリセットの展開、Provisioner の共通化、`game()` の分解 | 2.5〜3.5 |
 | コンテナの組み立て | 検証、digest の解決、restricted、プロファイル | 1.5〜2 |
 | env と秘密 env | API、Secret、予約名 | 1 |
-| 起動時のテンプレート置き換え | `updateGameEnvironment` の置き換え、ラベルの移行 | 1 |
+| 起動時のテンプレート置き換え | `updateGameEnvironment` の置き換え | 1 |
+| 所有ラベルの変更と移行 | 新しいラベル、作り直しによる移行、新旧の互換、互換処理の削除 | 1.5〜2 |
 | API | `/containers` への作り直し、`settings`、`console`、機能による判定 | 1.5〜2 |
 | DB 枠の共通化 | プロファイルへの対応、NetworkPolicy、接続情報の注入 | 1.5〜2 |
 | Terraform | 新しい Namespace、PSA、RBAC、プロファイル別の egress | 1 |
 | フロントエンド | ルートと名前の変更、テンプレートの選択、機能による表示の切り替え、設定画面と秘密 env の画面 | 3〜4 |
 | テスト | マニフェスト組み立てのスナップショットテスト（`node:test`）。既存の Minecraft のテンプレートが移植の前後で変わらないことの確認を含む | 1 |
 | プリセット、ドキュメント、実環境での検証 | | 2.5〜3 |
-| **合計** | | **約18〜23.5（1 人で 4〜5 週間）** |
+| **合計** | | **約19.5〜25.5（1 人で 4〜5 週間）** |
 
 ## 12. 将来の拡張と拡張点
 
@@ -221,11 +247,12 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 
 ## 13. 受け入れ条件
 
-1. 移行の前後で、既存の Minecraft の起動・停止・Velocity からの接続・RCON・ファイル・DB が同じように動く。組み立てた Pod テンプレートは、ラベルの移行以外で差分が出ない。
+1. 移行の前後で、既存の Minecraft の起動・停止・Velocity からの接続・RCON・ファイル・DB が同じように動く。組み立てた Pod テンプレートは、ラベル以外で差分が出ない。
 2. カスタムと各プリセットのコンテナが `restricted` の下で起動し、外部へ接続できる。クラスタ内、プライベートアドレス、メタデータ、他のコンテナ、Kubernetes API には到達できない。自分の DB には接続できる。
 3. 許可リポジトリ外のイメージ、root での実行、予約された env 名、管理テンプレートが固定する項目の変更は `400` で拒否される。利用者が指定したイメージは digest に固定され、再起動しても変わらない。
 4. 秘密 env の値は、API の応答、ログ、操作履歴のどこにも出ない。テンプレートの種類によらず、次の起動時に反映される。
 5. プリセットはカタログへの追加だけで作成画面に現れ、そのまま作成できる。画面の表示は機能の有無だけで切り替わる。
+6. 旧ラベルのコンテナは、次の起動でデータと DB を保ったまま新しいラベルに移り、移行の途中で失敗しても再試行で完了する。稼働中のコンテナは移行のために止められない。
 
 ## 14. 実環境で確定する項目
 
@@ -235,3 +262,4 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 - 公式の DB イメージが、UID 999 と `restricted` の下で正常に起動するか
 - 各プリセットの具体的な中身。GitHub ランナーのマウント先と登録トークンの取り直し方。Claude self-hosted env に必要なイメージ、トークン、接続先
 - 停止を伴うデプロイの手順と、停止時間の見込み
+- ラベルの移行で作り直すときに、Kuvel が登録の解除と再登録を正しく行うか
