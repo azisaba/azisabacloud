@@ -1,16 +1,137 @@
 import { createServer } from 'node:http'
 
 const id = '00000000-0000-4000-8000-000000000001'
-const base = '/api/v1/servers/' + id
-const server = {
-  id,
-  name: 'ローカルテスト',
-  minecraftVersion: '1.21.11',
-  serverId: 'sample',
-  velocityName: 'azcloud-mock-user-sample',
-  desiredState: 'stopped',
-  observedState: 'stopped',
-  databases: { sql: { state: 'disabled' }, redis: { state: 'disabled' } },
+const botId = '00000000-0000-4000-8000-000000000002'
+const base = '/api/v1/containers/' + id
+const disabled = { sql: { state: 'disabled' }, redis: { state: 'disabled' } }
+const plan = { id: 'standard-2', cpu: '2', memory: '4Gi', storage: '10Gi' }
+const containers = [
+  {
+    id,
+    name: 'ローカルテスト',
+    template: 'minecraft',
+    capabilities: [
+      'logs',
+      'files',
+      'env',
+      'secrets',
+      'databases',
+      'console',
+      'velocity',
+      'plugins',
+    ],
+    plan,
+    image: { requested: 'itzg/minecraft-server:java21-jdk', resolved: null },
+    desiredState: 'stopped',
+    observedState: 'stopped',
+    databases: disabled,
+    minecraft: {
+      version: '1.21.11',
+      serverId: 'sample',
+      velocityName: 'azcloud-mock-user-sample',
+    },
+  },
+  {
+    id: botId,
+    name: 'Discord Bot',
+    template: 'discord-bot-node',
+    capabilities: ['logs', 'files', 'env', 'secrets', 'databases'],
+    plan,
+    image: {
+      requested: 'node:22',
+      resolved: 'node@sha256:' + '0'.repeat(64),
+    },
+    desiredState: 'stopped',
+    observedState: 'stopped',
+    databases: disabled,
+  },
+]
+const lockedSpec = [
+  'image',
+  'command',
+  'args',
+  'mountPath',
+  'runAsUser',
+  'runAsGroup',
+]
+const settings = new Map([
+  [
+    id,
+    {
+      spec: { env: {} },
+      templateConfig: {
+        version: '1.21.11',
+        serverId: 'sample',
+        jvmOpts: '',
+        customServerJar: '',
+      },
+      lockedSpec,
+    },
+  ],
+  [
+    botId,
+    {
+      spec: {
+        image: 'node:22',
+        command: ['sh', '-c', 'cd /data && npm ci && node .'],
+        args: [],
+        env: { NODE_ENV: 'production' },
+        mountPath: '/data',
+        runAsUser: 1000,
+        runAsGroup: 1000,
+      },
+      templateConfig: null,
+      lockedSpec: [],
+    },
+  ],
+])
+const secrets = new Map([
+  [id, { names: [], required: [] }],
+  [botId, { names: [], required: ['DISCORD_TOKEN'] }],
+])
+const catalog = {
+  plans: [plan],
+  templates: [
+    {
+      id: 'minecraft',
+      kind: 'managed',
+      label: 'Minecraft (Paper)',
+      description: 'Velocity に接続する Paper サーバー',
+      capabilities: ['console', 'velocity', 'plugins'],
+      lockedSpec,
+      minecraft: {
+        versions: [
+          { version: '1.21.11', imageTag: 'java21-jdk', paperBuild: 132 },
+        ],
+      },
+    },
+    {
+      id: 'discord-bot-node',
+      kind: 'preset',
+      label: 'Discord Bot (Node.js)',
+      description: '/data に置いたコードを npm ci して起動します。',
+      spec: {
+        image: 'node:22',
+        command: ['sh', '-c', 'cd /data && npm ci && node .'],
+        mountPath: '/data',
+      },
+      secretEnvNames: ['DISCORD_TOKEN'],
+    },
+  ],
+  images: {
+    allowedRepositories: ['node', 'python', 'ghcr.io/actions/actions-runner'],
+  },
+  databases: Object.fromEntries(
+    ['mysql', 'mariadb', 'redis'].map((engine) => [
+      engine,
+      { defaultImage: engine + ':latest', allowedRepositories: [engine] },
+    ]),
+  ),
+}
+async function body(request) {
+  let text = ''
+  for await (const chunk of request) text += chunk
+  return text ? JSON.parse(text) : {}
 }
 const presets = [
   'EssentialsX.jar',
@@ -41,14 +162,29 @@ const mock = createServer(async (request, response) => {
     if (request.method === 'GET') {
       if (pathname === '/api/v1/me')
         return json(response, 200, { id: 'mock-user', username: 'mock-user' })
-      if (pathname === '/api/v1/servers') return json(response, 200, [server])
-      if (pathname === base) return json(response, 200, server)
+      if (pathname === '/api/v1/catalog') return json(response, 200, catalog)
+      if (pathname === '/api/v1/containers')
+        return json(response, 200, containers)
+      const item = containers.find(
+        (entry) => pathname === '/api/v1/containers/' + entry.id,
+      )
+      if (item) return json(response, 200, item)
+      const match =
+        /^\/api\/v1\/containers\/([0-9a-f-]{36})\/(settings|secrets|databases)$/.exec(
+          pathname,
+        )
+      if (match?.[2] === 'settings' && settings.has(match[1]))
+        return json(response, 200, settings.get(match[1]))
+      if (match?.[2] === 'secrets' && secrets.has(match[1])) {
+        const { names, required } = secrets.get(match[1])
+        return json(response, 200, {
+          names,
+          missing: required.filter((name) => !names.includes(name)),
+        })
+      }
+      if (match?.[2] === 'databases') return json(response, 200, disabled)
       if (pathname === base + '/plugin-presets')
         return json(response, 200, presets)
-      if (pathname === base + '/jvm-opts')
-        return json(response, 200, { jvmOpts: '' })
-      if (pathname === base + '/custom-server-jar')
-        return json(response, 200, { customServerJar: '' })
       if (
         pathname === base + '/files' &&
         files.get(path)?.type === 'directory'
@@ -60,6 +196,44 @@ const mock = createServer(async (request, response) => {
           return name && !name.includes('/') ? [{ name, ...entry }] : []
         })
         return json(response, 200, { type: 'directory', entries })
+      }
+    }
+
+    const settingsMatch =
+      /^\/api\/v1\/containers\/([0-9a-f-]{36})\/settings$/.exec(pathname)
+    if (
+      settingsMatch &&
+      request.method === 'PATCH' &&
+      settings.has(settingsMatch[1])
+    ) {
+      const current = settings.get(settingsMatch[1])
+      const input = await body(request)
+      const next = {
+        ...current,
+        spec: { ...current.spec, ...input.spec },
+        templateConfig: current.templateConfig && {
+          ...current.templateConfig,
+          ...input.templateConfig,
+        },
+      }
+      settings.set(settingsMatch[1], next)
+      return json(response, 200, next)
+    }
+    const secretMatch =
+      /^\/api\/v1\/containers\/([0-9a-f-]{36})\/secrets\/([A-Za-z_][A-Za-z0-9_]*)$/.exec(
+        pathname,
+      )
+    if (secretMatch && secrets.has(secretMatch[1])) {
+      const entry = secrets.get(secretMatch[1])
+      const name = secretMatch[2]
+      if (request.method === 'PUT') {
+        await body(request)
+        if (!entry.names.includes(name)) entry.names.push(name)
+        return response.writeHead(204).end()
+      }
+      if (request.method === 'DELETE') {
+        entry.names = entry.names.filter((item) => item !== name)
+        return response.writeHead(204).end()
       }
     }
 

@@ -8,7 +8,7 @@ import {
   useMatches,
   useRouter,
 } from '@tanstack/react-router'
-import { ChevronDown, Menu, Server, X } from 'lucide-react'
+import { Box, ChevronDown, Menu, X } from 'lucide-react'
 import { OperationBell, OperationProvider } from '#/components/operations'
 import {
   Breadcrumb,
@@ -33,7 +33,7 @@ import {
   SheetTrigger,
 } from '#/components/ui/sheet'
 import { api, notifySessionEnded, sessionUser, errorMessage } from '#/lib/api'
-import type { Server as ServerRecord } from '#/lib/api'
+import type { Container as ContainerRecord } from '#/lib/api'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ abortController }) => {
@@ -113,34 +113,35 @@ function AuthenticatedLayout() {
 }
 
 const pageLabels = new Map([
-  ['/_authenticated/servers/new', 'サーバーを作成'],
-  ['/_authenticated/servers/$serverId/console', 'コンソール'],
-  ['/_authenticated/servers/$serverId/files', 'ファイル'],
-  ['/_authenticated/servers/$serverId/databases', '専用 DB'],
+  ['/_authenticated/containers/new', 'コンテナを作成'],
+  ['/_authenticated/containers/$containerId/console', 'コンソール'],
+  ['/_authenticated/containers/$containerId/files', 'ファイル'],
+  ['/_authenticated/containers/$containerId/databases', '専用 DB'],
+  ['/_authenticated/containers/$containerId/settings', '設定'],
 ])
 
 function PageBreadcrumb() {
-  const server = useMatch({
-    from: '/_authenticated/servers/$serverId',
+  const container = useMatch({
+    from: '/_authenticated/containers/$containerId',
     shouldThrow: false,
   })
   const page = useMatches({ select: (matches) => matches.at(-1)?.routeId })
   const leaf = page === undefined ? undefined : pageLabels.get(page)
-  const serverName = server?.loaderData?.name ?? 'サーバー詳細'
+  const serverName = container?.loaderData?.name ?? 'コンテナ詳細'
 
   return (
     <Breadcrumb aria-label="現在のページ" className="min-w-0 py-2">
       <BreadcrumbList>
         <BreadcrumbItem>
-          {server || leaf ? (
-            <BreadcrumbLink render={<Link to="/servers" />}>
-              サーバー一覧
+          {container || leaf ? (
+            <BreadcrumbLink render={<Link to="/containers" />}>
+              コンテナ一覧
             </BreadcrumbLink>
           ) : (
-            <BreadcrumbPage>サーバー一覧</BreadcrumbPage>
+            <BreadcrumbPage>コンテナ一覧</BreadcrumbPage>
           )}
         </BreadcrumbItem>
-        {server && (
+        {container && (
           <>
             <BreadcrumbSeparator />
             <BreadcrumbItem className="min-w-0 max-w-full">
@@ -149,7 +150,10 @@ function PageBreadcrumb() {
                   className="truncate"
                   title={serverName}
                   render={
-                    <Link to="/servers/$serverId" params={server.params} />
+                    <Link
+                      to="/containers/$containerId"
+                      params={container.params}
+                    />
                   }
                 >
                   {serverName}
@@ -178,14 +182,14 @@ function PageBreadcrumb() {
 function NavigationMenu() {
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [servers, setServers] = useState<Array<ServerRecord>>()
+  const [containers, setServers] = useState<Array<ContainerRecord>>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!open || !expanded) return
     const controller = new AbortController()
-    void api<Array<ServerRecord>>('/servers', {
+    void api<Array<ContainerRecord>>('/containers', {
       signal: controller.signal,
     }).then(
       (result) => {
@@ -239,13 +243,13 @@ function NavigationMenu() {
           <Collapsible open={expanded} onOpenChange={setExpanded}>
             <div className="flex items-center gap-1">
               <Link
-                to="/servers"
+                to="/containers"
                 activeOptions={{ exact: true }}
                 onClick={() => setOpen(false)}
                 className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-sm font-medium hover:bg-muted data-[status=active]:bg-muted"
               >
-                <Server className="size-4" aria-hidden="true" />
-                サーバー一覧
+                <Box className="size-4" aria-hidden="true" />
+                コンテナ一覧
               </Link>
               <CollapsibleTrigger
                 render={
@@ -253,7 +257,7 @@ function NavigationMenu() {
                     variant="ghost"
                     size="icon-sm"
                     aria-label={
-                      expanded ? 'サーバーを折りたたむ' : 'サーバーを展開する'
+                      expanded ? 'コンテナを折りたたむ' : 'コンテナを展開する'
                     }
                   />
                 }
@@ -282,27 +286,27 @@ function NavigationMenu() {
                   </Button>
                 </div>
               )}
-              {!servers && !error && (
+              {!containers && !error && (
                 <p role="status" className="px-3 py-2 text-muted-foreground">
                   読み込み中…
                 </p>
               )}
-              {servers?.length === 0 && !error && (
+              {containers?.length === 0 && !error && (
                 <p className="px-3 py-2 text-muted-foreground">
-                  サーバーがありません。
+                  コンテナがありません。
                 </p>
               )}
-              {servers && servers.length > 0 && (
+              {containers && containers.length > 0 && (
                 <ul className="space-y-1">
-                  {servers.map((server) => (
-                    <li key={server.id}>
+                  {containers.map((container) => (
+                    <li key={container.id}>
                       <Link
-                        to="/servers/$serverId"
-                        params={{ serverId: server.id }}
+                        to="/containers/$containerId"
+                        params={{ containerId: container.id }}
                         onClick={() => setOpen(false)}
                         className="block rounded-md px-3 py-2 text-sm wrap-anywhere hover:bg-muted data-[status=active]:bg-muted data-[status=active]:font-medium"
                       >
-                        {server.name}
+                        {container.name}
                       </Link>
                     </li>
                   ))}

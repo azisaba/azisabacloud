@@ -5,7 +5,7 @@ import { sessionUser } from '#/lib/api'
 export const Route = createFileRoute('/')({
   loader: async ({ abortController }) => {
     if (await sessionUser(abortController.signal))
-      throw redirect({ to: '/servers' })
+      throw redirect({ to: '/containers' })
   },
   component: Login,
 })
@@ -16,7 +16,7 @@ function Login() {
       <section className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8 shadow-sm">
         <h1 className="text-2xl font-semibold">AzisabaCloud</h1>
         <p className="text-sm text-muted-foreground">
-          Minecraft テストサーバー管理
+          コンテナ管理（Minecraft テストサーバー、Bot、ランナーなど）
         </p>
         <a
           href="/auth/discord"

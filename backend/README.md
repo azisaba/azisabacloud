@@ -5,13 +5,9 @@ Node.js 24 と MariaDB を使います。HTTPS を終端する Ingress で、同
 ```sh
 pnpm install --frozen-lockfile
 mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/001_auth.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/002_servers.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/003_file_operations.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/004_database_storage.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/005_restart.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/006_file_leases.sql
-mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/007_server_id.sql
+mariadb --defaults-extra-file=/path/to/client.cnf azcloud < migrations/002_containers.sql
 pnpm typecheck
+pnpm test
 pnpm start
 ```
 
@@ -30,14 +26,24 @@ pnpm start
 | `CATALOG_FILE` | 管理者が配備する公開用カタログ JSON のパス |
 | `PORT` | HTTP ポート。既定値は 3000 |
 
-カタログの JSON は下記の構造です。稼働確認済みの Minecraft と Paper の組み合わせを `minecraftVersions` に設定します。各項目は `version`、`imageTag`、整数の `paperBuild` を持ちます。プランの各項目は `id`、`cpu`、`memory`、`storage` を持ちます。カタログの公開項目はログイン済み利用者に返します。
+カタログの JSON は下記の構造です。仕様は [`SPEC-containers.md`](SPEC-containers.md) を参照してください。
 
-Paper の標準配布元から指定ビルドを取得できない場合は、対象項目の `paperDownloadUrl` に、そのビルドに固定された管理者運用の HTTPS ミラー URL を指定できます。認証情報、クエリ、フラグメント付きの URL は使えません。URL はサーバー作成時に保存され、公開カタログ API には含まれません。ミラーへのアクセスはゲーム Pod の egress 設定で許可します。
+| キー | 内容 |
+| --- | --- |
+| `plans` | 全テンプレート共通のプラン。各項目は `id`、`cpu`、`memory`、`storage` |
+| `minecraft.versions` | `minecraft` テンプレートで選べるバージョン。稼働確認済みの Minecraft と Paper の組み合わせを、`version`、`imageTag`、整数の `paperBuild` で登録する。空にすると Minecraft テンプレートを表示しない |
+| `presets` | プリセットテンプレート。`id`、`label`、`description`、`spec`（コンテナ仕様の初期値）、`secretEnvNames`（入力を促す秘密 env の名前）。`spec.image` は `images.allowedRepositories` の範囲で指定する |
+| `images.allowedRepositories` | 利用者がコンテナのイメージとして指定できるリポジトリ。`リポジトリ:タグ` または `リポジトリ@sha256:…` を受け付け、起動前に digest に固定する |
+| `databases` | 専用 DB の製品ごとの既定イメージと許可リポジトリ |
+
+Paper の標準配布元から指定ビルドを取得できない場合は、対象項目の `paperDownloadUrl` に、そのビルドに固定された管理者運用の HTTPS ミラー URL を指定できます。認証情報、クエリ、フラグメント付きの URL は使えません。URL はコンテナ作成時に保存され、公開カタログ API には含まれません。ミラーへのアクセスは network プロファイル `game` の egress 設定で許可します。
 
 ```json
 {
-  "minecraftVersions": [],
   "plans": [],
+  "minecraft": { "versions": [] },
+  "presets": [],
+  "images": { "allowedRepositories": [] },
   "databases": {
     "mysql": { "defaultImage": "mysql:latest", "allowedRepositories": ["mysql"] },
     "mariadb": { "defaultImage": "mariadb:latest", "allowedRepositories": ["mariadb"] },
@@ -69,20 +75,20 @@ pnpm generate-catalog --output catalog.next.json \
 
 バックエンドは `docker build -t <backend-image> .`、ファイル管理と Paper 初期化の補助イメージは `docker build -t <files-image> runtime` でビルドできます。Pod に Terraform が作成した ServiceAccount を指定し、ラベル `app.kubernetes.io/name: azisabacloud` を付けます。フロントエンドを同梱する場合は `/app/dist` にビルド成果物を配置します。
 
-既存環境でフォルダ作成・コピー・移動・再帰削除を利用するには、API とフロントエンドに加えてファイル管理の補助イメージも更新します。新規サーバー用にワーカーの `FILES_IMAGE` を新しいタグへ変更し、既存サーバーにも適用する場合は対応する `mc-<ID>-files` Deployment の `files` コンテナを同じイメージに更新します。
+ファイル管理の補助イメージを更新する場合は、ワーカーの `FILES_IMAGE` を新しいタグへ変更します。既存のコンテナにも適用するには、対応する `ct-<ID>-files` Deployment の `files` コンテナを同じイメージに更新します。
 
 | 環境変数 | 内容 |
 | --- | --- |
-| `MINECRAFT_NAMESPACE` | 新規サーバーの配置先。既定値は `minecraft-azisabacloud` |
-| `MINECRAFT_STORAGE_CLASS` | Minecraft の RWX 用 StorageClass。既定値は `nfs-client` |
+| `CONTAINER_NAMESPACE` | security プロファイル `restricted` のコンテナ（カスタム・プリセット）の配置先。既定値は `containers-azisabacloud`。Pod Security Admission の `restricted` を強制する |
+| `MINECRAFT_NAMESPACE` | security プロファイル `minecraft`（Minecraft テンプレート）の配置先。既定値は `minecraft-azisabacloud` |
+| `CONTAINER_STORAGE_CLASS` | コンテナのデータ用 RWX StorageClass。既定値は `nfs-client` |
 | `VELOCITY_SECRET_NAME`、`VELOCITY_SECRET_KEY` | 各 Minecraft Namespace に配置した既存共有 Secret の名前とキー。キーの既定値は `secret` |
-| `VELOCITY_NAME_PREFIX` | Kuvel 登録名の接頭辞。新規サーバーは `<接頭辞><Discordユーザー名>-<サーバーID>`。既定値は `azcloud-` |
+| `VELOCITY_NAME_PREFIX` | Kuvel 登録名の接頭辞。登録名は `<接頭辞><Discordユーザー名>-<サーバーID>` で、Pod の annotation に設定する。既定値は `azcloud-` |
 | `KUVEL_DISCOVERY_KEY`、`KUVEL_NAME_KEY` | Kuvel 用 discovery ラベルと登録名キー。仕様書の公開既定値を使用 |
 | `KUVEL_NO_SUFFIX_KEY` | 接尾辞を無効化するラベルキー。既定値は `kuvel.azisaba.net/disable-name-suffix` |
 | `VELOCITY_ONLINE_MODE` | 既存 Velocity の `online-mode` と同じ値。既定値は `true` |
 | `KUVEL_DISCOVERY_VALUE` | discovery ラベルの値。既定値は `true` |
 | `KUVEL_INITIAL_SERVER` | 新規 StatefulSet のゲーム Pod に付ける `kuvel.azisaba.net/initial-server` の値。既定値は `false` |
-| `KUVEL_NAME_KIND` | 登録名キーを `annotation` または `label` に設定。既定値は `label` |
 | `FILES_IMAGE` | 補助イメージの参照 |
 | `DB_STORAGE_CLASS`、`DB_STORAGE` | 専用 DB の RWO 用 StorageClass と容量。容量の既定値は `5Gi`。新規 opt-in 時の値を保存し、再試行でも使用する |
 | `PANEL_PEER`、`VELOCITY_PEER` | 通信を許可する NetworkPolicy peer の JSON。namespaceSelector と podSelector の両方に matchLabels を指定 |
@@ -92,8 +98,8 @@ pnpm generate-catalog --output catalog.next.json \
 | `GAME_TERMINATION_GRACE_SECONDS` | ワールド保存を待つ猶予。既定値は 120 秒 |
 | `FILE_MAX_BYTES` | 1 ファイルのアップロード・ダウンロード上限。既定値は 64 MiB |
 | `WORKER_CONCURRENCY` | ワーカーが並行して実行する操作数。既定値は 4。同じユーザーの操作は同時に 1 つまで |
-| `MAX_SERVERS_PER_USER` | 1 ユーザーが所有できるサーバー数。既定値は 3 |
-| `MAX_DATABASES_PER_USER` | 1 ユーザーが所有するサーバー全体の専用 DB 枠数。既定値は 4 |
+| `MAX_CONTAINERS_PER_USER` | 1 ユーザーが所有できるコンテナ数。既定値は 3 |
+| `MAX_DATABASES_PER_USER` | 1 ユーザーが所有するコンテナ全体の専用 DB 枠数。既定値は 4 |
 | `MAX_FILE_OPERATIONS`、`MAX_FILE_OPERATIONS_PER_USER` | API プロセス全体とユーザーごとの同時ファイル操作数。既定値は 8 と 2。超過時は `429` |
 | `MAX_LOG_STREAMS`、`MAX_LOG_STREAMS_PER_USER` | 全体とユーザーごとの同時ログ配信数。既定値は 100 と 3。超過時は `429` |
 | `LOG_STREAM_MAX_SECONDS` | 1 本のログ配信を閉じるまでの秒数。既定値は 1800。フロントエンドは自動で再接続する |
@@ -110,23 +116,27 @@ NetworkPolicy peer の形式は次のとおりです。
 }
 ```
 
-Terraform の `game_egress` に DNS と Minecraft・Paper の取得先を指定し、`panel_ingress` に Ingress から API への通信、`panel_egress` に DNS、Kubernetes API、MariaDB、Discord、レジストリ、RCON・ファイル管理への通信を指定します。クラスタの CNI が NetworkPolicy を適用することを確認してください。Kuvel の監視先と RBAC、共有 Secret、Terraform の管理対象には既存サーバーの旧 Namespace も含めます。
+Terraform では次の通信を設定します。クラスタの CNI が NetworkPolicy と ipBlock の `except` を適用することを確認してください。
 
-カタログには既存 Velocity との接続試験を通過した安定版の組み合わせを登録します。NFS provisioner の reclaim policy とアーカイブ設定は実データの削除試験で確認します。ゲームデータ用 PVC は UID/GID 1000 で書き込み可能な設定が必要です。
+| 変数 | 内容 |
+| --- | --- |
+| `game_egress` | network プロファイル `game`（Minecraft）の egress。DNS と Minecraft・Paper の取得先 |
+| `dns_egress` | network プロファイル `internet`（カスタム・プリセット）で DNS を許可する egress ルール |
+| `internet_egress_denied_cidrs`、`internet_egress_extra_denied_cidrs` | `internet` プロファイルで拒否する宛先。既定は RFC1918、`100.64.0.0/10`、`169.254.0.0/16`。ノードや LB がグローバル IP を持つ場合や、クラスタ CIDR がプライベート範囲外の場合は追加する |
+| `panel_ingress`、`panel_egress` | Ingress から API への通信と、API・ワーカーから DNS、Kubernetes API、MariaDB、Discord、レジストリ、RCON・ファイル管理への通信 |
+| `container_namespaces` | `restricted` プロファイル用 Namespace。Terraform が PSA の `restricted` ラベル付きで作成する |
+
+カタログには既存 Velocity との接続試験を通過した安定版の組み合わせを登録します。NFS provisioner の reclaim policy とアーカイブ設定は実データの削除試験で確認します。データ用 PVC は、Minecraft では UID/GID 1000、それ以外のコンテナでは設定した UID/GID で書き込み可能な設定が必要です。
 
 Terraform に `backend_image` を指定すると API とワーカーの Deployment、および `azisabacloud-api:3000` の ClusterIP Service を作成します。対象 Namespace に環境変数と `catalog.json` を持つ ConfigMap、`DATABASE_URL` と `DISCORD_CLIENT_SECRET` を持つ Secret を事前に作成します。名前は `backend_config_map` と `backend_secret` で指定できます。既存 HTTPS Ingress のバックエンドにはこの Service を指定します。
 
-作成者以外に操作を許可する場合は、管理者が `server_permissions` に対象のサーバー ID、Discord ユーザー ID、権限を登録します。閲覧には `read`、起動・停止・削除・DB の有効化と操作履歴には `manage`、ログ・ファイル・RCON・DB 接続情報にはそれぞれ `logs`、`files`、`commands`、`database_connection` が必要です。
+作成者以外に操作を許可する場合は、管理者が `container_permissions` に対象のコンテナ ID、Discord ユーザー ID、権限を登録します。閲覧には `read`、起動・停止・削除・DB の有効化・設定・秘密 env と操作履歴には `manage`、ログ・ファイル・コンソール・DB 接続情報にはそれぞれ `logs`、`files`、`console`、`database_connection` が必要です。
 
-サーバー概要の `JVM_OPTS` は管理権限を持つ利用者が保存できます。変更は停止後の次回起動で反映されます。既存環境を更新する際は、ワーカーの ServiceAccount に対象 Namespace の `apps/statefulsets` への `patch` を許可してください。リポジトリの Terraform にはこの権限が含まれます。
+ファイル操作は DB の行ロックを転送中に保持せず、`container_file_leases` にリース行を登録してから転送します。削除はリースが切れるのを待ってからリソースを消します。
 
-専用 MySQL・MariaDB の払い出し完了は、Kubernetes の readiness probe が TCP 3306 に接続できることで判定します。旧 probe のまま払い出しに失敗した SQL 枠は、新しいワーカーで再試行すると既存 StatefulSet の probe が更新されます。新しい Pod が Ready になってから払い出しを完了し、既存の PVC と接続情報を引き継ぎます。
+Minecraft コンテナの作成時には、所有者内で一意なサーバーID（英数字・`_`・`-` の 1〜16 文字）を指定します。Velocity の登録名は作成時の Discord ユーザー名とサーバーIDから作り、変更しません。
 
-ファイル操作は DB の行ロックを転送中に保持せず、`006_file_leases.sql` のリース行を登録してから転送します。既存環境を更新する際は、マイグレーションを適用してからワーカー、API の順に更新してください。リソース上限は新規に作成する Deployment・StatefulSet に適用されます。既存サーバーに適用する場合は、対応するリソースを手動で更新してください。
-
-再起動 API を既存環境に追加する際は、`005_restart.sql` を適用し、すべてのワーカーを更新してから API を更新します。再起動は停止完了を待ってから起動する単一の操作として記録します。
-
-入力式サーバーIDを追加する際は `007_server_id.sql` を適用し、ワーカーを先に更新してから API を更新します。既存行は `server_id=NULL` のまま、既存の UUID・登録名を維持します。新規サーバーの登録名は Pod の Kuvel annotation に設定するため、Kuvel がその annotation を読む構成を確認してください。サーバーIDは所有者内で一意です。
+コンテナの設定（イメージ、command・args、env、Minecraft の `JVM_OPTS` など）と秘密 env は、管理権限を持つ利用者が保存できます。変更は停止後の次回起動で反映されます。ワーカーは起動のたびに Pod テンプレートを組み立て直し、ハッシュが変わっていれば置き換えます。
 
 ### 本番クラスタに GHCR イメージでデプロイする
 
@@ -136,7 +146,7 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
 | --- | --- | --- |
 | `catalog.json` | パネル用 Namespace の ConfigMap の `catalog.json` キー。Terraform の `backend_config_map` で名前を指定 | API とワーカーの `/catalog/catalog.json` |
 | プラグインプリセット | パネル用 Namespace の既存 PVC。配布用 NFS などを使い、PVC のルートに公開する JAR を置く | API の `/app/plugin-presets`。Terraform の `plugin_presets_pvc` を指定すると読み取り専用でマウントされ、`PLUGIN_PRESET_DIRECTORY` も設定される |
-| 導入済みプラグイン | 各 Minecraft サーバーのゲームデータ PVC | `/data/plugins` |
+| 導入済みプラグイン | 各 Minecraft コンテナのデータ PVC | `/data/plugins` |
 
 1. GitHub Actions の成功した `Publish container images` 実行の Summary から、同じ `sha-<コミットの完全な SHA>` が付いた 2 つの参照を取得します。`ghcr.io/azisaba/azisabacloud/backend:sha-…` は API とワーカーで使い、フロントエンドを同梱しています。`ghcr.io/azisaba/azisabacloud/runtime:sha-…` はファイル管理と Paper 初期化で使います。
 2. パネル用 Namespace を用意し、本番用 `catalog.json` と環境設定を ConfigMap に登録します。以下の例では Terraform の既定名 `azisabacloud` を使います。`panel.env` には本番の Discord OAuth コールバック・許可ロール、`SESSION_TTL_SECONDS=43200`、`MINECRAFT_NAMESPACE`、通信設定、および `FILES_IMAGE=<runtime の GHCR 参照>` を記載します。`backend.secret.env` には `DATABASE_URL` と `DISCORD_CLIENT_SECRET` を管理し、Git への登録を避けます。
@@ -152,8 +162,8 @@ Terraform に `backend_image` を指定すると API とワーカーの Deployme
    ```
 
 3. プリセットを使う場合は、配布用 PVC をパネル用 Namespace に作成し、管理者の書き込み経路からそのルートに確認済みの JAR を配置します。物理的な NFS 上のディレクトリは PV の設定で決まります。プリセットを使わない場合は `plugin_presets_pvc` を省略できます。
-4. GHCR パッケージが非公開なら、読み取り権限のある資格情報で `kubernetes.io/dockerconfigjson` Secret を用意します。Secret と Pod は同じ Namespace に置きます。現行コードでは、パネル用 Namespace の `azisabacloud` ServiceAccount（Terraform の既定名）と、Minecraft 用 Namespace の `default` ServiceAccount に `imagePullSecrets` を登録する方法が使えます。後者はゲーム Pod の初期化コンテナとファイル管理 Pod の両方に必要です。既存の Pull Secret は保持し、各 Namespace の管理設定で登録します。初回に ServiceAccount や Minecraft 用 Namespace がまだない場合は、先に `backend_image = null` で Terraform の基盤だけを配備してから登録します。レジストリへの書き込み権限は不要です。[Kubernetes の Pull Secret 手順](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#add-imagepullsecrets-to-a-service-account)
-5. MariaDB へ未適用のマイグレーションを番号順に適用します。Terraform の本番変数に `panel_namespace`、`minecraft_namespaces`、通信ルール、`backend_image=<backend の GHCR 参照>` と、必要なら `plugin_presets_pvc` を設定します。Terraform 管理外で既に作られている Minecraft 用 Namespace は `existing_minecraft_namespaces` で指定します。PVC や Pull Secret の前提を満たし、Terraform の初期化後に `terraform -chdir=backend/terraform plan -var-file=/path/to/production.tfvars` を実行し、対象を確認してから適用します。既存環境の更新では、再起動用マイグレーションとワーカー先行更新の順序を守ります。
+4. GHCR パッケージが非公開なら、読み取り権限のある資格情報で `kubernetes.io/dockerconfigjson` Secret を用意します。Secret と Pod は同じ Namespace に置きます。現行コードでは、パネル用 Namespace の `azisabacloud` ServiceAccount（Terraform の既定名）と、Minecraft 用とコンテナ用の各 Namespace の `default` ServiceAccount に `imagePullSecrets` を登録する方法が使えます。後者はゲーム Pod の初期化コンテナとファイル管理 Pod に必要です。既存の Pull Secret は保持し、各 Namespace の管理設定で登録します。初回に ServiceAccount や Minecraft 用 Namespace がまだない場合は、先に `backend_image = null` で Terraform の基盤だけを配備してから登録します。レジストリへの書き込み権限は不要です。[Kubernetes の Pull Secret 手順](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#add-imagepullsecrets-to-a-service-account)
+5. MariaDB へ未適用のマイグレーションを番号順に適用します。Terraform の本番変数に `panel_namespace`、`minecraft_namespaces`、`container_namespaces`、通信ルール、`backend_image=<backend の GHCR 参照>` と、必要なら `plugin_presets_pvc` を設定します。Terraform 管理外で既に作られている Minecraft 用 Namespace は `existing_minecraft_namespaces` で指定します。PVC や Pull Secret の前提を満たし、Terraform の初期化後に `terraform -chdir=backend/terraform plan -var-file=/path/to/production.tfvars` を実行し、対象を確認してから適用します。
 6. API とワーカーが Ready になったら、HTTPS Ingress から `azisabacloud-api:3000` に接続します。Discord ログインとテストサーバーの起動・接続、ファイル管理、プリセット導入を確認します。カタログは両プロセスが起動時に読むため、配備後に更新する場合は API とワーカーへの反映が必要です。配布元の JAR は API が一覧取得時に読み直します。
 
 ### テスト用 kind にデプロイする
@@ -226,4 +236,4 @@ Terraform で API を管理する場合は、パネルと同じ Namespace に配
 
 API コンテナに管理者が用意した JAR 専用ディレクトリを読み取り専用でマウントし、その絶対パスを `PLUGIN_PRESET_DIRECTORY` に設定します。例として `/app/plugin-presets` に `Vault.jar`、`LuckPerms.jar`、`ViaVersion.jar` を配置すると、ファイル管理のルートと `plugins` で選べます。ファイル名には半角英数字、ピリオド、アンダースコア、ハイフンを使用できます。各 JAR はファイル転送サイズの上限以内にしてください。
 
-導入には対象サーバーのファイル操作権限が必要です。選択した JAR は `/data/plugins` にコピーされます。同名のファイルがある場合はエラーになります。Minecraft への読み込みは次回起動時です。既存サーバーで使うには、各ファイルサービスも導入アクション対応のイメージに更新してください。
+プリセットの導入は `minecraft` テンプレートのコンテナ（capability `plugins`）だけで使えます。導入には対象コンテナのファイル操作権限が必要です。選択した JAR は `/data/plugins` にコピーされます。同名のファイルがある場合はエラーになります。Minecraft への読み込みは次回起動時です。既存サーバーで使うには、各ファイルサービスも導入アクション対応のイメージに更新してください。

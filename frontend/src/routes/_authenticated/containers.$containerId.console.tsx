@@ -12,32 +12,36 @@ import {
   jsonBody,
   notifySessionEnded,
 } from '#/lib/api'
-import type { Server } from '#/lib/api'
+import type { Container } from '#/lib/api'
 import { readLogs } from '#/lib/log-stream'
-import { ServerActions } from '#/components/server-actions'
+import { ContainerActions } from '#/components/container-actions'
 import { Button } from '#/components/ui/button'
 import { Input } from '#/components/ui/input'
 
 export const Route = createFileRoute(
-  '/_authenticated/servers/$serverId/console',
+  '/_authenticated/containers/$containerId/console',
 )({ component: ConsolePage })
-const detail = getRouteApi('/_authenticated/servers/$serverId')
+const detail = getRouteApi('/_authenticated/containers/$containerId')
 
 function ConsolePage() {
-  const server = detail.useLoaderData()
+  const container = detail.useLoaderData()
   return (
-    <div className="space-y-5" key={server.id}>
-      <ServerActions />
-      <Logs server={server} />
-      <Commands server={server} />
+    <div className="space-y-5" key={container.id}>
+      <ContainerActions />
+      <Logs container={container} />
+      {container.capabilities.includes('console') && (
+        <Commands container={container} />
+      )}
     </div>
   )
 }
 
-function Logs({ server }: { server: Server }) {
+function Logs({ container }: { container: Container }) {
   const eligible =
-    server.desiredState !== 'deleting' &&
-    ['starting', 'running', 'stopping', 'error'].includes(server.observedState)
+    container.desiredState !== 'deleting' &&
+    ['starting', 'running', 'stopping', 'error'].includes(
+      container.observedState,
+    )
   const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState('')
   const [active, setActive] = useState(false)
@@ -86,12 +90,12 @@ function Logs({ server }: { server: Server }) {
       const connection = { opened: false }
       try {
         await readLogs(
-          server.id,
+          container.id,
           signal,
           () => {
             if (signal.aborted) return
             connection.opened = true
-            // The server sends its recent log history again on every connection.
+            // The container sends its recent log history again on every connection.
             logTerminal.reset()
             logTerminal.write('\x1b[?25l')
             setStatus('接続済み')
@@ -152,7 +156,7 @@ function Logs({ server }: { server: Server }) {
       controller.abort()
       clearTimeout(retryTimer)
     }
-  }, [eligible, server.id, attempt])
+  }, [eligible, container.id, attempt])
 
   return (
     <section className="space-y-2">
@@ -174,7 +178,7 @@ function Logs({ server }: { server: Server }) {
         <div
           ref={output}
           role="region"
-          aria-label="Minecraft ログ"
+          aria-label="コンテナのログ"
           className="h-96 min-w-0"
         />
       </div>
@@ -182,13 +186,14 @@ function Logs({ server }: { server: Server }) {
   )
 }
 
-function Commands({ server }: { server: Server }) {
+function Commands({ container }: { container: Container }) {
   const [command, setCommand] = useState('')
   const [result, setResult] = useState<string>()
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const running =
-    server.desiredState === 'running' && server.observedState === 'running'
+    container.desiredState === 'running' &&
+    container.observedState === 'running'
 
   async function send(event: FormEvent) {
     event.preventDefault()
@@ -208,7 +213,7 @@ function Commands({ server }: { server: Server }) {
     setSending(true)
     try {
       const reply = await api<{ result: string }>(
-        `/servers/${server.id}/commands`,
+        `/containers/${container.id}/console`,
         jsonBody({ command }),
       )
       setResult(reply.result)
@@ -222,14 +227,14 @@ function Commands({ server }: { server: Server }) {
 
   return (
     <section className="space-y-2">
-      <h2 className="font-semibold">RCON</h2>
+      <h2 className="font-semibold">コマンド</h2>
       <form onSubmit={(event) => void send(event)} className="flex gap-2">
         <Input
           aria-label="コマンド"
           value={command}
           disabled={!running || sending}
           onChange={(event) => setCommand(event.target.value)}
-          placeholder="Minecraft コマンド"
+          placeholder={container.minecraft ? 'Minecraft コマンド' : 'コマンド'}
         />
         <Button disabled={!running || sending} type="submit">
           {sending ? '送信中…' : '送信'}
@@ -237,7 +242,7 @@ function Commands({ server }: { server: Server }) {
       </form>
       {!running && (
         <p className="text-sm text-muted-foreground">
-          コマンドはサーバーの稼働中に送信できます。
+          コマンドはコンテナの稼働中に送信できます。
         </p>
       )}
       {error && (

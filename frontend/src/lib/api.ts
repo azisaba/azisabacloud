@@ -19,33 +19,99 @@ export type ObservedState =
   | 'stopping'
   | 'deleting'
   | 'error'
-export type Server = {
+export type Capability =
+  | 'logs'
+  | 'files'
+  | 'env'
+  | 'secrets'
+  | 'databases'
+  | 'console'
+  | 'velocity'
+  | 'plugins'
+export type SpecField =
+  | 'image'
+  | 'command'
+  | 'args'
+  | 'env'
+  | 'mountPath'
+  | 'runAsUser'
+  | 'runAsGroup'
+export type ContainerSpec = {
+  image: string
+  command: Array<string>
+  args: Array<string>
+  env: Record<string, string>
+  mountPath: string
+  runAsUser: number
+  runAsGroup: number
+}
+export type Plan = { id: string; cpu: string; memory: string; storage: string }
+export type Container = {
   id: string
   name: string
-  minecraftVersion: string
+  template: string | null
+  capabilities: Array<Capability>
+  plan: Plan
+  image: { requested: string; resolved: string | null }
   desiredState: 'stopped' | 'running' | 'deleting'
   observedState: ObservedState
-  serverId: string | null
-  velocityName: string
   databases: Databases
+  minecraft?: { version: string; serverId: string; velocityName: string }
 }
+export type MinecraftVersion = {
+  version: string
+  imageTag: string
+  paperBuild: number
+}
+export type ManagedTemplate = {
+  id: 'minecraft'
+  kind: 'managed'
+  label: string
+  description: string
+  capabilities: Array<Capability>
+  lockedSpec: Array<SpecField>
+  minecraft: { versions: Array<MinecraftVersion> }
+}
+export type PresetTemplate = {
+  id: string
+  kind: 'preset'
+  label: string
+  description: string
+  spec: Partial<ContainerSpec>
+  secretEnvNames: Array<string>
+}
+export type Template = ManagedTemplate | PresetTemplate
 export type Catalog = {
-  minecraftVersions: Array<{
-    version: string
-    imageTag: string
-    paperBuild: number
-  }>
-  plans: Array<{ id: string; cpu: string; memory: string; storage: string }>
+  plans: Array<Plan>
+  templates: Array<Template>
+  images: { allowedRepositories: Array<string> }
   databases: Record<
     DatabaseEngine,
     { defaultImage: string; allowedRepositories: Array<string> }
   >
 }
+export type TemplateConfig = {
+  version: string
+  serverId: string
+  jvmOpts: string
+  customServerJar: string
+}
+export type ContainerSettings = {
+  spec: Partial<ContainerSpec>
+  templateConfig: TemplateConfig | null
+  lockedSpec: Array<SpecField>
+}
+export type Secrets = { names: Array<string>; missing: Array<string> }
 export type OperationKind =
-  'create' | 'start' | 'stop' | 'restart' | 'delete' | 'database'
+  | 'create'
+  | 'start'
+  | 'stop'
+  | 'restart'
+  | 'delete'
+  | 'database'
 export type Operation = {
   id: string
-  serverId: string
+  containerId: string
   kind: OperationKind
   slot: DatabaseSlot | null
   state: 'pending' | 'running' | 'succeeded' | 'failed'

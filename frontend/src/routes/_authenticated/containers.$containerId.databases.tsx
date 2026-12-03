@@ -7,7 +7,7 @@ import type {
   DatabaseSelection,
   DatabaseSlot,
   DatabaseStatus,
-  Server,
+  Container,
 } from '#/lib/api'
 import { Button } from '#/components/ui/button'
 import {
@@ -19,12 +19,12 @@ import { useOperations } from '#/components/operations'
 import { useIdempotentPost } from '#/hooks/use-idempotent-post'
 
 export const Route = createFileRoute(
-  '/_authenticated/servers/$serverId/databases',
+  '/_authenticated/containers/$containerId/databases',
 )({
   loader: async ({ params, abortController }) => {
     const signal = abortController.signal
     const [databases, catalog] = await Promise.all([
-      api<Databases>(`/servers/${params.serverId}/databases`, { signal }),
+      api<Databases>(`/containers/${params.containerId}/databases`, { signal }),
       api<Catalog>('/catalog', { signal }),
     ])
     return { databases, catalog }
@@ -32,7 +32,7 @@ export const Route = createFileRoute(
   component: DatabasePage,
 })
 
-const detail = getRouteApi('/_authenticated/servers/$serverId')
+const detail = getRouteApi('/_authenticated/containers/$containerId')
 const states = {
   disabled: '無効',
   provisioning: '払い出し中',
@@ -41,17 +41,17 @@ const states = {
 }
 
 function DatabasePage() {
-  const server = detail.useLoaderData()
+  const container = detail.useLoaderData()
   const { databases, catalog } = Route.useLoaderData()
   const { entries } = useOperations()
   const busy =
-    server.desiredState === 'deleting' ||
+    container.desiredState === 'deleting' ||
     ['provisioning', 'starting', 'stopping', 'deleting'].includes(
-      server.observedState,
+      container.observedState,
     ) ||
     entries.some(
       (entry) =>
-        entry.serverId === server.id &&
+        entry.containerId === container.id &&
         ['pending', 'running'].includes(entry.state),
     )
 
@@ -59,8 +59,8 @@ function DatabasePage() {
     <div className="grid max-w-4xl gap-4 lg:grid-cols-2">
       {(['sql', 'redis'] as const).map((slot) => (
         <DatabaseCard
-          key={server.id + slot}
-          server={server}
+          key={container.id + slot}
+          container={container}
           slot={slot}
           status={databases[slot]}
           catalog={catalog}
@@ -72,13 +72,13 @@ function DatabasePage() {
 }
 
 function DatabaseCard({
-  server,
+  container,
   slot,
   status,
   catalog,
   busy,
 }: {
-  server: Server
+  container: Container
   slot: DatabaseSlot
   status: DatabaseStatus
   catalog: Catalog
@@ -93,7 +93,7 @@ function DatabaseCard({
   const [sending, setSending] = useState(false)
   const [failure, setFailure] = useState('')
   const [showConnection, setShowConnection] = useState(false)
-  const path = `/servers/${server.id}/databases/${slot}`
+  const path = `/containers/${container.id}/databases/${slot}`
 
   async function enable() {
     if (
@@ -117,8 +117,8 @@ function DatabaseCard({
       track({
         id: operationId,
         kind: 'database',
-        serverId: server.id,
-        name: server.name,
+        containerId: container.id,
+        name: container.name,
         slot,
       })
     } catch (error) {
@@ -157,7 +157,7 @@ function DatabaseCard({
         </Button>
       )}
       {status.state === 'ready' &&
-        server.desiredState !== 'deleting' &&
+        container.desiredState !== 'deleting' &&
         (showConnection ? (
           <Connection
             path={path + '/connection'}

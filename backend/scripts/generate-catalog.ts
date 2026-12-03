@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
-import type { Catalog } from '../src/app.ts'
+import type { Catalog } from '../src/catalog.ts'
 import { validateCatalog } from '../src/config.ts'
 
 // mcVersion:imageTag[:paperBuild]
@@ -92,10 +92,14 @@ async function main() {
   const entries = (values.minecraft ?? defaultMinecraft).map(minecraftEntry)
   const engines = ['mysql', 'mariadb', 'redis'] as const
   const catalog: Catalog = {
-    minecraftVersions: entries.map(({ paperBuild, ...entry }) => ({
-      ...entry,
-      paperBuild: paperBuild ?? (entry.version === '1.13.2' ? 377 : 1),
-    })),
+    minecraft: {
+      versions: entries.map(({ paperBuild, ...entry }) => ({
+        ...entry,
+        paperBuild: paperBuild ?? (entry.version === '1.13.2' ? 377 : 1),
+      })),
+    },
+    presets: [],
+    images: { allowedRepositories: [] },
     plans: (values.plan ?? defaultPlans).map(planEntry),
     databases: Object.fromEntries(engines.map(engine =>
       [engine, { defaultImage: `${engine}:latest`, allowedRepositories: [engine] }],
@@ -105,7 +109,7 @@ async function main() {
 
   for (const [index, entry] of entries.entries()) {
     if (entry.paperBuild === undefined) {
-      catalog.minecraftVersions[index].paperBuild = await latestStableBuild(entry.version)
+      catalog.minecraft.versions[index].paperBuild = await latestStableBuild(entry.version)
     }
   }
 

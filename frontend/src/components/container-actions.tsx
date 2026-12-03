@@ -5,9 +5,9 @@ import { useOperations } from '#/components/operations'
 import { Button } from '#/components/ui/button'
 import { Spinner } from '#/components/ui/spinner'
 import { api, errorMessage } from '#/lib/api'
-import type { Server } from '#/lib/api'
+import type { Container } from '#/lib/api'
 
-type ServerAction = 'start' | 'stop' | 'restart' | 'delete'
+type ContainerAction = 'start' | 'stop' | 'restart' | 'delete'
 const labels = {
   start: '起動',
   stop: '停止',
@@ -16,41 +16,41 @@ const labels = {
 }
 
 const ActionContext = createContext<{
-  server: Server
+  container: Container
   locked: boolean
   canDelete: boolean
-  sending: ServerAction | null
+  sending: ContainerAction | null
   failure: string
-  change: (action: ServerAction) => Promise<void>
+  change: (action: ContainerAction) => Promise<void>
 } | null>(null)
 
-export function ServerActionProvider({
-  server,
+export function ContainerActionProvider({
+  container,
   children,
 }: {
-  server: Server
+  container: Container
   children: ReactNode
 }) {
   const router = useRouter()
   const { track, entries } = useOperations()
-  const [sending, setSending] = useState<ServerAction | null>(null)
+  const [sending, setSending] = useState<ContainerAction | null>(null)
   const [failure, setFailure] = useState('')
   const requestInProgress = useRef(false)
   const inProgress =
     sending !== null ||
     ['provisioning', 'starting', 'stopping', 'deleting'].includes(
-      server.observedState,
+      container.observedState,
     ) ||
     entries.some(
       (entry) =>
-        entry.serverId === server.id &&
+        entry.containerId === container.id &&
         ['pending', 'running'].includes(entry.state),
     )
 
-  const locked = inProgress || server.desiredState === 'deleting'
+  const locked = inProgress || container.desiredState === 'deleting'
   const canDelete = !inProgress
 
-  async function change(action: ServerAction) {
+  async function change(action: ContainerAction) {
     if (
       (action === 'delete' ? !canDelete : locked) ||
       requestInProgress.current
@@ -60,7 +60,7 @@ export function ServerActionProvider({
     setSending(action)
     setFailure('')
     try {
-      const base = `/servers/${server.id}`
+      const base = `/containers/${container.id}`
       const { operationId } = await api<{ operationId: string }>(
         action === 'delete' ? base : `${base}/${action}`,
         {
@@ -70,8 +70,8 @@ export function ServerActionProvider({
       track({
         id: operationId,
         kind: action,
-        name: server.name,
-        serverId: server.id,
+        name: container.name,
+        containerId: container.id,
       })
     } catch (error) {
       setFailure(errorMessage(error))
@@ -85,37 +85,38 @@ export function ServerActionProvider({
 
   return (
     <ActionContext.Provider
-      value={{ server, locked, canDelete, sending, failure, change }}
+      value={{ container, locked, canDelete, sending, failure, change }}
     >
       {children}
     </ActionContext.Provider>
   )
 }
 
-export function useServerActions() {
+export function useContainerActions() {
   const value = useContext(ActionContext)
-  if (!value) throw new Error('Server action provider is missing')
+  if (!value) throw new Error('Container action provider is missing')
   return value
 }
 
-export function ServerActions({
+export function ContainerActions({
   showDelete = false,
 }: {
   showDelete?: boolean
 }) {
-  const { server, locked, canDelete, sending, failure, change } =
-    useServerActions()
+  const { container, locked, canDelete, sending, failure, change } =
+    useContainerActions()
   const dialog = useRef<HTMLDialogElement>(null)
-  const running = server.observedState === 'running'
+  const running = container.observedState === 'running'
   const canStart =
-    server.observedState === 'stopped' ||
-    (server.observedState === 'error' && server.desiredState === 'running')
+    container.observedState === 'stopped' ||
+    (container.observedState === 'error' &&
+      container.desiredState === 'running')
   const actions = [
     { action: 'start', enabled: canStart },
-    { action: 'stop', enabled: running || server.observedState === 'error' },
+    { action: 'stop', enabled: running || container.observedState === 'error' },
     {
       action: 'restart',
-      enabled: running && server.desiredState === 'running',
+      enabled: running && container.desiredState === 'running',
     },
   ] as const
 
@@ -124,7 +125,7 @@ export function ServerActions({
       <div
         className="flex flex-wrap gap-2"
         role="group"
-        aria-label="サーバー操作"
+        aria-label="コンテナ操作"
       >
         {actions.map(({ action, enabled }) => (
           <Button
@@ -162,10 +163,11 @@ export function ServerActions({
           className="m-auto w-sm max-w-[calc(100%-2rem)] rounded-lg border bg-card p-5 text-card-foreground backdrop:bg-black/50"
         >
           <h2 id="delete-title" className="text-lg font-semibold">
-            サーバーを削除
+            コンテナを削除
           </h2>
           <p className="my-4 break-all">
-            「{server.name}」のゲームファイルと専用 DB のデータも削除されます。
+            「{container.name}」の永続ボリュームのファイルと専用 DB
+            のデータも削除されます。
           </p>
           <div className="flex justify-end gap-2">
             <Button
