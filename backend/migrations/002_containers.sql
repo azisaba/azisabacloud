@@ -20,9 +20,14 @@ CREATE TABLE IF NOT EXISTS containers (
 
 CREATE TABLE IF NOT EXISTS minecraft_containers (
   container_id char(36) PRIMARY KEY,
+  owner_id varchar(32) NOT NULL,
+  -- Entered by the user and unique per owner. Part of the Velocity registration name.
+  server_id varchar(16) NOT NULL,
   minecraft_version varchar(32) NOT NULL,
-  velocity_name varchar(63) NOT NULL UNIQUE,
-  FOREIGN KEY (container_id) REFERENCES containers(id)
+  velocity_name varchar(299) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL UNIQUE,
+  UNIQUE KEY minecraft_containers_owner_server_id (owner_id, server_id),
+  FOREIGN KEY (container_id) REFERENCES containers(id),
+  FOREIGN KEY (owner_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS container_permissions (
@@ -36,6 +41,16 @@ CREATE TABLE IF NOT EXISTS container_permissions (
 
 CREATE TABLE IF NOT EXISTS container_file_operations (
   container_id char(36) PRIMARY KEY,
+  FOREIGN KEY (container_id) REFERENCES containers(id)
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- File requests register a short lease instead of holding a row lock and a DB
+-- connection for the whole transfer. Deletion waits until active leases end.
+CREATE TABLE IF NOT EXISTS container_file_leases (
+  id char(36) PRIMARY KEY,
+  container_id char(36) NOT NULL,
+  expires_at datetime(6) NOT NULL,
+  INDEX container_file_leases_container (container_id, expires_at),
   FOREIGN KEY (container_id) REFERENCES containers(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 

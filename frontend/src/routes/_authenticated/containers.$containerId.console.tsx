@@ -87,12 +87,14 @@ function Logs({ container }: { container: Container }) {
     async function connect(logTerminal: Terminal, retries: number) {
       let failure = 'ログ配信が終了しました。'
       let retryable = true
+      const connection = { opened: false }
       try {
         await readLogs(
           container.id,
           signal,
           () => {
             if (signal.aborted) return
+            connection.opened = true
             // The container sends its recent log history again on every connection.
             logTerminal.reset()
             logTerminal.write('\x1b[?25l')
@@ -130,6 +132,9 @@ function Logs({ container }: { container: Container }) {
           notifySessionEnded()
           return
         }
+        // The server ends streams periodically; a stream that connected
+        // successfully starts a new series of retries.
+        if (connection.opened) retries = 0
         if (retries < maxRetries) {
           const nextRetry = retries + 1
           setStatus(

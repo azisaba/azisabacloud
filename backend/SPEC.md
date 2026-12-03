@@ -30,7 +30,7 @@ Web API と操作ワーカーをクラスタ内で稼働させる。ブラウザ
 - サーバーごとに **StatefulSet、独立した NFS RWX PVC、内部 RCON 用 Service、RCON 用 Secret** を作る。ゲームデータは ` /data `（添付不可・添付対象外） にマウントする。新規作成は `replicas: 0`、起動は `1`、停止は `0`。ファイル管理サービスは対象 PVC を参照し、ゲーム Pod が停止していても利用できる。
 - イメージは `itzg/minecraft-server`、サーバー種別は **Paper** とする。ユーザーが選んだ Minecraft バージョンを `VERSION` に指定し、バックエンドのカタログから適合する Java ランタイムのイメージタグを選ぶ。Paper のビルドもカタログで管理する。たとえば `1.21.11` は `VERSION=1.21.11` と `java21` の組み合わせを使う。[itzg の Java タグ](https://github.com/itzg/docker-minecraft-server/blob/master/docs/versions/java.md)
 - **modern forwarding に対応する各安定版系列の最終パッチのみを掲載する。** `1.x` 系列の対象は `1.13.2`、`1.14.4`、`1.15.2`、`1.16.5`、`1.17.1`、`1.18.2`、`1.19.4`、`1.20.6`、`1.21.11`。`1.13.2` は Paper build 377 以上を使う。新しい命名体系は `26.1.x` のように先頭2要素を系列とし、系列内の最新安定パッチを採る。Paper ビルドの取得・起動と既存 Velocity からの接続を確認した組み合わせをカタログに登録する。候補版やスナップショットは掲載対象外とし、カタログ更新で既存インスタンスのバージョンを自動変更しない。[Velocity の対応範囲と転送設定](https://docs.papermc.io/velocity/player-information-forwarding/)・[Minecraft のリリース一覧](https://feedback.minecraft.net/hc/en-us/sections/360001186971-Release-Changelogs)
-- **Kuvel `3.1.0-alpha.5`** で既存 Velocity に動的登録する。StatefulSet の Pod テンプレートに、導入済み Kuvel が監視する discovery ラベルと登録名のラベルまたは annotation を付ける。登録名は表示名と分け、サーバー ID 由来の一意な名前を保存する。`velocity.toml` の編集は不要。公開 README では `kuvel.azisaba.net/enable-server-discovery` と `kuvel.azisaba.net/preferred-server-name` が既定として案内されている。指定版固有のキー、接尾辞、登録・解除のタイミングは実環境の受け入れテストで確認する。[Kuvel の公開仕様](https://github.com/AzisabaNetwork/Kuvel#enable-service-discovery-on-the-minecraft-servers)
+- **Kuvel `3.1.0-alpha.5`** で既存 Velocity に動的登録する。StatefulSet の Pod テンプレートに、導入済み Kuvel が監視する discovery ラベルと登録名のラベルまたは annotation を付ける。新規サーバーの登録名は接頭辞・作成時の Discord ユーザー名・ハイフン・入力式サーバーIDを連結し、保存して Pod の annotation に設定する。既存サーバーは保存済みの登録名を使う。`velocity.toml` の編集は不要。公開 README では `kuvel.azisaba.net/enable-server-discovery` と `kuvel.azisaba.net/preferred-server-name` が既定として案内されている。指定版固有のキー、接尾辞、登録・解除のタイミングは実環境の受け入れテストで確認する。[Kuvel の公開仕様](https://github.com/AzisabaNetwork/Kuvel#enable-service-discovery-on-the-minecraft-servers)
 - Paper 側で modern forwarding を有効にし、既存 Velocity と共有シークレットを一致させる。Paper の設定ファイルの形式は対象バージョンに合わせる。ゲームポートへの接続元は既存 Velocity に限定し、RCON はパネルのバックエンドに限定する。共有シークレットはファイル管理の公開範囲から除外する。ゲーム側から共有シークレットを読み取れるため、初版のプラグイン実行は信頼済みの内部利用者を前提とする。
 
 - サーバー作成時の `jvmOpts` は、制御文字を含まない4,096文字以下の1行の文字列とする。前後の空白を除いて設定を保存し、ゲームコンテナの `JVM_OPTS` に渡す。省略または空欄の場合はコンテナの既定値を使用する。作成済みサーバーでは管理権限を持つ利用者が変更でき、停止後の次回起動時に反映する。保存時に稼働中のゲームを再起動しない。
@@ -50,14 +50,14 @@ Web API と操作ワーカーをクラスタ内で稼働させる。ブラウザ
 | --- | --- |
 | `GET /catalog` | 作成可能な Minecraft バージョン、リソースプラン、DB 製品とイメージ指定ルール |
 | `GET /servers`、`GET /servers/{id}` | 認可済みのサーバーを取得。ID、表示名、Minecraft バージョン、希望状態、観測状態、Velocity 登録名、DB 枠の状態を返す |
-| `POST /servers` | `name`、`minecraftVersion`、`planId`、任意の `jvmOpts` と `databases` を受け取り、停止状態で払い出す。例 `{"databases":{"sql":{"engine":"mariadb"},"redis":{"image":"redis:latest"}}}` |
+| `POST /servers` | `name`、`serverId`、`minecraftVersion`、`planId`、任意の `jvmOpts` と `databases` を受け取り、停止状態で払い出す。例 `{"databases":{"sql":{"engine":"mariadb"},"redis":{"image":"redis:latest"}}}` |
 | `GET /servers/{id}/jvm-opts` | 管理権限を持つ利用者に保存済みの `{jvmOpts}` を返す。未設定時は空文字列 |
 | `PATCH /servers/{id}/jvm-opts` | 管理権限を持つ利用者が `{jvmOpts}` を保存する。空文字列で既定に戻す。操作実行中や削除中は `409` |
 | `POST /servers/{id}/start`、`POST /servers/{id}/stop` | 希望状態を更新し、StatefulSet の `scale` を変更する |
 | `POST /servers/{id}/restart` | 稼働中のサーバーを停止して Pod の終了を待ち、起動する。単一の操作として処理し、停止に失敗した場合は起動しない |
 | `DELETE /servers/{id}` | ゲーム、ファイル管理、専用 DB と関連データを削除する |
 | `GET /operations/{operationId}` | 操作種別、対象、状態、時刻、失敗理由を返す |
-| `GET /servers/{id}/logs` | 現存 Pod の直近ログと後続ログを SSE で返す。停止後や Pod 置換後の履歴は保証範囲外 |
+| `GET /servers/{id}/logs` | 現存 Pod の直近ログと後続ログを SSE で返す。停止後や Pod 置換後の履歴は保証範囲外。同時接続数はユーザーごと・全体で上限を設け、超過時は `429`。1本の配信は設定時間（既定30分）で終了し、ログアウト・セッション失効・権限剥奪・削除を定期的に確認して配信を閉じる |
 | `POST /servers/{id}/commands` | `command` を内部 RCON に送り、結果を返す。停止中は `409` |
 | `GET /servers/{id}/files?path=…` | ディレクトリ一覧またはファイル内容を返す |
 | `POST /servers/{id}/files?path=…` | 既存フォルダの直下にフォルダを作る。`action=copy` または `action=move` と `destination` を指定すると、ファイルやフォルダをコピー・移動する。名前変更は同じ親フォルダへの移動。成功は `204`、宛先に同名の項目がある場合は `409` |

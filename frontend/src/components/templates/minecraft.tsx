@@ -4,17 +4,21 @@ import { selectClass } from '#/components/database-fields'
 
 export type MinecraftDraft = {
   version: string
+  serverId: string
   jvmOpts: string
   customServerJar: string
 }
 
 export const emptyMinecraftDraft: MinecraftDraft = {
   version: '',
+  serverId: '',
   jvmOpts: '',
   customServerJar: '',
 }
 
 export function minecraftError(draft: MinecraftDraft) {
+  if (!/^[a-zA-Z0-9_-]{1,16}$/.test(draft.serverId))
+    return 'サーバーIDは半角英数字、ハイフン、アンダースコアで1〜16文字にしてください。'
   const jvm = draft.jvmOpts
   if (
     jvm.length > 4096 ||
@@ -44,12 +48,30 @@ export function MinecraftFields({
   onChange,
 }: {
   draft: MinecraftDraft
-  /** Omit to hide the version selector (the version cannot change after creation). */
+  /** Omit to hide the version and server ID inputs (they cannot change after creation). */
   versions?: Array<MinecraftVersion>
   onChange: (draft: MinecraftDraft) => void
 }) {
   return (
     <div className="space-y-4">
+      {versions && (
+        <label className="block space-y-1 text-sm">
+          <span>サーバーID</span>
+          <Input
+            required
+            maxLength={16}
+            pattern={'[a-zA-Z0-9_\\-]{1,16}'}
+            value={draft.serverId}
+            onChange={(event) =>
+              onChange({ ...draft, serverId: event.target.value })
+            }
+          />
+          <span className="text-muted-foreground">
+            半角英数字、ハイフン、アンダースコアで1〜16文字。Velocity
+            の登録名に使い、作成後は変更できません
+          </span>
+        </label>
+      )}
       {versions && (
         <label className="block space-y-1 text-sm">
           <span>Minecraft バージョン</span>

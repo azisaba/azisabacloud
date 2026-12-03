@@ -21,7 +21,7 @@
 - **管理テンプレート**はコードでドライバを実装する。一部の項目を固定し（Minecraft のイメージなど）、コンソールなどの機能を追加する。
 - API・データベース・Kubernetes のラベル・画面の名前は、すべて「サーバー」から「コンテナ」に変える。既存の `SPEC.md` は本書で置き換え、Minecraft 固有の部分は 4章の `minecraft` テンプレートに移す。
 - **リリース前で利用者がいないため、旧 API・旧スキーマ・旧ラベルとの互換や、既存データ・既存リソースの移行は考えない。**
-- **第一弾の範囲外**：受信通信の公開、DinD、`exec` によるコマンド実行、複数レプリカ、利用者ごとの上限、プランの変更。12章で拡張点を定める。
+- **第一弾の範囲外**：受信通信の公開、DinD、`exec` によるコマンド実行、複数レプリカ、テンプレートごとの利用制限、プランの変更。利用者ごとのコンテナ数と DB 枠数の上限は、旧仕様から引き継いで全コンテナに適用する（`MAX_CONTAINERS_PER_USER`、`MAX_DATABASES_PER_USER`）。12章で拡張点を定める。
 
 ## 2. コンテナ
 
@@ -99,14 +99,14 @@ interface TemplateDriver<Config> {
 
 | 項目 | 内容 |
 | --- | --- |
-| `templateConfig` | `{version, jvmOpts?, customServerJar?}`。`version` に対応するカタログのエントリ（Java タグ、Paper ビルド）を写して保存する |
+| `templateConfig` | `{version, serverId, jvmOpts?, customServerJar?}`。`serverId` は所有者内で一意な 1〜16 文字（英数字、`_`、`-`）で、作成後は変えられない。Velocity の登録名は `<接頭辞><Discord ユーザー名>-<serverId>` とする。`version` に対応するカタログのエントリ（Java タグ、Paper ビルド）を写して保存する |
 | 固定する spec の項目 | `image`（`itzg/minecraft-server:<タグ>`）、`command`、`args`、`mountPath`（`/data`）、`runAsUser`、`runAsGroup` |
 | 予約する env | `EULA`、`TYPE`、`VERSION`、`PAPER_*`、`CUSTOM_SERVER`、`RCON_*`、`ENABLE_RCON`、`JVM_OPTS`、`INIT_MEMORY`、`MAX_MEMORY`、`ONLINE_MODE`、`OVERRIDE_SERVER_PROPERTIES`、`SKIP_DOWNLOAD_DEFAULTS`、`AZCLOUD_*` |
 | 追加する機能 | `console`（RCON）、`velocity` |
 | プロファイル | security `minecraft`、network `game` |
-| 組み立てに加えるもの | itzg 用の env、Velocity 転送設定の init コンテナ、Kuvel のラベル、ポート 25565 と 25575、`mc-health` probe、RCON の Secret（`<name>-rcon`）と headless Service |
+| 組み立てに加えるもの | itzg 用の env、Velocity 転送設定の init コンテナ、Kuvel のラベルと登録名の annotation、ポート 25565 と 25575、`mc-health` probe、RCON の Secret（`<name>-rcon`）と headless Service |
 | 受信 | Velocity から 25565、パネルから 25575 |
-| 専用テーブル | `minecraft_containers`：`container_id`、`minecraft_version`、`velocity_name`（UNIQUE） |
+| 専用テーブル | `minecraft_containers`：`container_id`、`owner_id`、`server_id`、`minecraft_version`、`velocity_name`（UNIQUE）。`(owner_id, server_id)` も UNIQUE |
 
 Paper の採用、対応するバージョンの選び方、Kuvel、modern forwarding の内容は、旧 `SPEC.md` 4章を引き継ぐ。Minecraft でも、利用者は予約名以外の env と秘密 env（プラグインの API キーなど）、DB 枠を使える。
 
@@ -117,9 +117,9 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 | テーブル | 内容 |
 | --- | --- |
 | `containers` | `id`、`owner_id`、`name`、`template`（`varchar(64)`、NULL はカスタム）、`namespace`、`resource_name`、`storage_class`、`plan`（JSON）、`spec`（JSON、env を含む）、`template_config`（JSON）、`resolved_image`、`desired_state`、`observed_state`、`deleted_at` |
-| `minecraft_containers` | `container_id`（主キー）、`minecraft_version`、`velocity_name`（UNIQUE） |
+| `minecraft_containers` | `container_id`（主キー）、`owner_id`、`server_id`、`minecraft_version`、`velocity_name`（UNIQUE）。`(owner_id, server_id)` も UNIQUE |
 | `container_permissions` | 権限は `read`、`manage`、`logs`、`files`、`console`、`database_connection` |
-| `container_file_operations` | 旧 `server_file_operations` と同じ役割 |
+| `container_file_operations`、`container_file_leases` | ファイル操作のロックとリース。転送中は行ロックを持たず、削除はリースの終了を待つ |
 | `database_slots`、`operations` | 外部キーは `container_id` |
 | `users`、`sessions`、`idempotency_keys` | 構造は変えない。冪等性のスコープ名は `container:create` などとする |
 
@@ -225,7 +225,7 @@ selector には、変わることのない `container` と `component` だけを
 | コンテナ内でのコマンド実行 | コンテナの既定の `ConsoleProvider` として exec を足す |
 | 複数レプリカ、サイドカー、複数のボリューム | コンテナ仕様に `replicas`、`sidecars`、`volumes` を足す |
 | プランの変更 | `settings` で `planId` を変えられるようにし、次の起動で反映する |
-| 上限、クォータ、テンプレートごとの利用制限 | テンプレートと機能の単位でポリシーを判定する層を足す |
+| テンプレートごとの利用制限 | テンプレートと機能の単位でポリシーを判定する層を足す |
 
 ## 13. 受け入れ条件
 

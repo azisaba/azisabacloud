@@ -121,6 +121,7 @@ function NewContainer() {
           ? {
               templateConfig: {
                 version: minecraft.version,
+                serverId: minecraft.serverId,
                 ...(minecraft.jvmOpts.trim()
                   ? { jvmOpts: minecraft.jvmOpts.trim() }
                   : {}),

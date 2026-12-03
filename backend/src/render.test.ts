@@ -18,7 +18,6 @@ const runtime: RuntimeConfig = {
   kuvelDiscoveryKey: 'kuvel.azisaba.net/enable-server-discovery',
   kuvelDiscoveryValue: 'true',
   kuvelNameKey: 'kuvel.azisaba.net/preferred-server-name',
-  kuvelNameKind: 'label',
   kuvelNoSuffixKey: 'kuvel.azisaba.net/disable-name-suffix',
   kuvelInitialServer: false,
   velocityOnlineMode: true,
@@ -28,6 +27,9 @@ const runtime: RuntimeConfig = {
   operationTimeoutMs: 1000,
   terminationGraceSeconds: 120,
   fileMaxBytes: 1024,
+  filesResources: { requests: { cpu: '50m', memory: '64Mi' }, limits: { cpu: '500m', memory: '256Mi' } },
+  sqlResources: { requests: { cpu: '100m', memory: '256Mi' }, limits: { cpu: '1', memory: '1Gi' } },
+  redisResources: { requests: { cpu: '50m', memory: '64Mi' }, limits: { cpu: '500m', memory: '256Mi' } },
   panelPeer: peer('panel'),
   velocityPeer: peer('velocity'),
   databaseAdminPeers: [],
@@ -148,7 +150,7 @@ describe('minecraft template', () => {
     spec: JSON.stringify({ env: { PLUGIN_TOKEN: 'abc' } }),
     template_config: JSON.stringify({
       minecraft: { version: '1.21.11', imageTag: 'java21-jdk', paperBuild: 132 },
-      velocityName: 'azcloud-' + id, jvmOpts: '-Xss1M',
+      serverId: 'lobby', velocityName: 'azcloud-alice-lobby', jvmOpts: '-Xss1M',
     }),
   })
   const manifests = renderContainer(context(minecraft), [], password)
@@ -172,7 +174,8 @@ describe('minecraft template', () => {
   })
 
   it('registers with Kuvel under the stored Velocity name', () => {
-    assert.equal(template.metadata.labels['kuvel.azisaba.net/preferred-server-name'], 'azcloud-' + id)
+    assert.equal(template.metadata.annotations['kuvel.azisaba.net/preferred-server-name'], 'azcloud-alice-lobby')
+    assert.equal(template.metadata.labels['kuvel.azisaba.net/preferred-server-name'], undefined)
     assert.equal(template.metadata.labels['kuvel.azisaba.net/enable-server-discovery'], 'true')
     assert.equal(template.metadata.labels['azisabacloud.net/network-profile'], 'game')
   })

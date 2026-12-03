@@ -13,33 +13,42 @@ export interface Provisioner {
 
 export class OperationFailure extends Error {}
 
-export async function runOperation(pool: Database, runtime: Provisioner) {
+export async function runOperation(pool: Database, runtime: Provisioner, busyUsers = new Set<string>()) {
   const db = await pool.connect()
   let locked: string | undefined
   let broken = false
   try {
-    const { rows } = await db.query<Operation>(`
+    const { rows } = await db.query<Operation & { user_id: string }>(`
       SELECT * FROM operations WHERE state IN ('pending', 'running')
-      ORDER BY created_at, id LIMIT 64
+      ORDER BY created_at, id LIMIT 256
     `)
     for (const operation of rows) {
-      const lock = createHash('sha256').update('azisabacloud/worker/' + operation.container_id).digest('hex')
-      const result = await db.query<{ locked: number }>(
-        'SELECT GET_LOCK(?, 0) AS locked', [lock],
-      )
-      if (!result.rows[0].locked) continue
-      locked = lock
-      const claimed = await db.query(`
-        UPDATE operations SET state = 'running', started_at = COALESCE(started_at, UTC_TIMESTAMP(6))
-        WHERE id = ? AND state IN ('pending', 'running')
-      `, [operation.id])
-      if (claimed.rowCount) {
-        const { rows: [container] } = await db.query<Container>('SELECT * FROM containers WHERE id = ?', [operation.container_id])
-        await execute(db, runtime, operation, container)
-        return true
+      // One user's operations occupy at most one worker slot, so slow or failing
+      // containers of a single user cannot block everyone else. Reserve the user
+      // before any await so parallel slots see the reservation.
+      if (busyUsers.has(operation.user_id)) continue
+      busyUsers.add(operation.user_id)
+      try {
+        const lock = createHash('sha256').update('azisabacloud/worker/' + operation.container_id).digest('hex')
+        const result = await db.query<{ locked: number }>(
+          'SELECT GET_LOCK(?, 0) AS locked', [lock],
+        )
+        if (!result.rows[0].locked) continue
+        locked = lock
+        const claimed = await db.query(`
+          UPDATE operations SET state = 'running', started_at = COALESCE(started_at, UTC_TIMESTAMP(6))
+          WHERE id = ? AND state IN ('pending', 'running')
+        `, [operation.id])
+        if (claimed.rowCount) {
+          const { rows: [container] } = await db.query<Container>('SELECT * FROM containers WHERE id = ?', [operation.container_id])
+          await execute(db, runtime, operation, container)
+          return true
+        }
+        await db.query('SELECT RELEASE_LOCK(?)', [locked])
+        locked = undefined
+      } finally {
+        busyUsers.delete(operation.user_id)
       }
-      await db.query('SELECT RELEASE_LOCK(?)', [locked])
-      locked = undefined
     }
     return false
   } catch (error) {
@@ -57,6 +66,17 @@ export async function runOperation(pool: Database, runtime: Provisioner) {
   }
 }
 
+async function waitForFileLeases(connection: Connection, id: string) {
+  for (;;) {
+    const { rows: [active] } = await connection.query<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM container_file_leases WHERE container_id = ? AND expires_at > UTC_TIMESTAMP(6)', [id],
+    )
+    if (!Number(active.total)) break
+    await delay(1000)
+  }
+  await connection.query('DELETE FROM container_file_leases WHERE container_id = ?', [id])
+}
+
 async function execute(connection: Connection, runtime: Provisioner, operation: Operation, container: Container) {
   let observed: string | undefined
   let database: DatabaseSlot | undefined
@@ -68,6 +88,8 @@ async function execute(connection: Connection, runtime: Provisioner, operation: 
     const databases = await slots(connection, container.id)
     if (operation.kind === 'delete') {
       // Deletion is already committed. Wait for file requests that saw the previous state.
+      // Taking the exclusive lock waits for requests that are registering a lease;
+      // later requests see the deletion and are rejected.
       await connection.begin()
       try {
         await lockFileOperations(connection, container.id, true)
@@ -76,6 +98,7 @@ async function execute(connection: Connection, runtime: Provisioner, operation: 
         await connection.rollback()
         throw error
       }
+      await waitForFileLeases(connection, container.id)
       await runtime.delete(container, databases)
     } else if (operation.kind === 'stop') {
       await runtime.stop(container)
@@ -153,6 +176,7 @@ async function watchContainers(pool: Database, runtime: Provisioner, signal: Abo
     try {
       await reconcile(pool, runtime)
       await pool.query('DELETE FROM sessions WHERE expires_at <= UTC_TIMESTAMP(6) LIMIT 1000')
+      await pool.query('DELETE FROM container_file_leases WHERE expires_at <= UTC_TIMESTAMP(6) LIMIT 1000')
     } catch (e) {
       console.error('Container observation failed', e)
     }
@@ -160,15 +184,21 @@ async function watchContainers(pool: Database, runtime: Provisioner, signal: Abo
   }
 }
 
-export async function work(pool: Database, runtime: Provisioner, signal: AbortSignal) {
+export async function work(pool: Database, runtime: Provisioner, signal: AbortSignal, concurrency = 4) {
   const watcher = watchContainers(pool, runtime, signal)
-  while (!signal.aborted) {
-    try {
-      if (await runOperation(pool, runtime)) continue
-    } catch (e) {
-      console.error('Operation worker iteration failed', e)
+  const busyUsers = new Set<string>()
+  // Several slots run operations for different containers and users in parallel.
+  // The per-container GET_LOCK keeps each container's operations serialized.
+  await Promise.all(Array.from({ length: concurrency }, async (_, slot) => {
+    await delay(slot * 200, undefined, { signal }).catch(() => {})
+    while (!signal.aborted) {
+      try {
+        if (await runOperation(pool, runtime, busyUsers)) continue
+      } catch (e) {
+        console.error('Operation worker iteration failed', e)
+      }
+      await delay(1000, undefined, { signal }).catch(() => {})
     }
-    await delay(1000, undefined, { signal }).catch(() => {})
-  }
+  }))
   await watcher
 }

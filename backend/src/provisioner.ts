@@ -81,8 +81,15 @@ export class ClusterProvisioner implements Provisioner {
 
   private async setScale(container: Container, running: boolean) {
     await this.kube.scale(container.namespace, container.resource_name, container.id, Number(running))
-    await this.wait(async () => (await this.observe(container, running)) === (running ? 'running' : 'stopped'),
-      running ? 'Container did not become ready' : 'Container Pod did not terminate')
+    // Evaluate failures against the in-progress state, not a previous error.
+    const current = { ...container, observed_state: running ? 'starting' : 'stopping' }
+    await this.wait(async () => {
+      const state = await this.observe(current, running)
+      // A crash-looping or unpullable container never becomes ready. Fail now instead
+      // of holding a worker slot until the operation timeout.
+      if (running && state === 'error') throw new OperationFailure('Container failed to start')
+      return state === (running ? 'running' : 'stopped')
+    }, running ? 'Container did not become ready' : 'Container Pod did not terminate')
   }
 
   async observe(container: Container, running = container.desired_state === 'running') {

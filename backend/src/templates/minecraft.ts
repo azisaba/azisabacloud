@@ -8,6 +8,9 @@ import type { TemplateDriver } from './index.ts'
 export interface MinecraftConfig {
   /** Catalog entry copied at creation, so catalog updates never change an existing container. */
   minecraft: MinecraftVersion
+  /** Entered by the user, unique per owner. */
+  serverId: string
+  /** `<prefix><Discord username>-<serverId>`, fixed at creation. */
   velocityName: string
   jvmOpts?: string
   customServerJar?: string
@@ -80,19 +83,32 @@ export const minecraft: TemplateDriver<MinecraftConfig> = {
     minecraft: { versions: catalog.minecraft.versions.map(({ version, imageTag, paperBuild }) => ({ version, imageTag, paperBuild })) },
   } : undefined,
 
-  create(input, { catalog, containerId, placement }) {
+  create(input, { catalog, placement, owner }) {
     const data = object(input)
     for (const key of Object.keys(data)) {
-      if (!['version', 'jvmOpts', 'customServerJar'].includes(key)) throw invalid(`Unknown templateConfig field: ${key.slice(0, 64)}`)
+      if (!['version', 'serverId', 'jvmOpts', 'customServerJar'].includes(key)) throw invalid(`Unknown templateConfig field: ${key.slice(0, 64)}`)
     }
     const entry = catalog.minecraft.versions.find((item) => item.version === data.version)
     if (!entry) throw invalid('Unknown Minecraft version')
-    return applyOptional({ minecraft: entry, velocityName: placement.velocityPrefix + containerId }, data)
+    const { serverId } = data
+    if (typeof serverId !== 'string' || !/^[a-zA-Z0-9_-]{1,16}$/.test(serverId)) {
+      throw invalid('Server ID must contain 1 to 16 letters, digits, underscores, or hyphens')
+    }
+    return applyOptional({
+      minecraft: entry, serverId, velocityName: `${placement.velocityPrefix}${owner.username}-${serverId}`,
+    }, data)
   },
 
-  async onCreate(db, containerId, config) {
-    await db.query('INSERT INTO minecraft_containers (container_id, minecraft_version, velocity_name) VALUES (?, ?, ?)',
-      [containerId, config.minecraft.version, config.velocityName])
+  async onCreate(db, containerId, config, ownerId) {
+    await db.query(`
+      INSERT INTO minecraft_containers (container_id, owner_id, server_id, minecraft_version, velocity_name)
+      VALUES (?, ?, ?, ?, ?)
+    `, [containerId, ownerId, config.serverId, config.minecraft.version, config.velocityName]).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+        throw new ApiError(409, 'server_id_conflict', 'Server ID or Velocity registration name is already in use')
+      }
+      throw error
+    })
   },
 
   patch(current, input) {
@@ -104,12 +120,12 @@ export const minecraft: TemplateDriver<MinecraftConfig> = {
   },
 
   settings: (config) => ({
-    version: config.minecraft.version, jvmOpts: config.jvmOpts ?? '', customServerJar: config.customServerJar ?? '',
+    version: config.minecraft.version, serverId: config.serverId, jvmOpts: config.jvmOpts ?? '', customServerJar: config.customServerJar ?? '',
   }),
 
   image: (config) => 'itzg/minecraft-server:' + config.minecraft.imageTag,
 
-  publicView: (config) => ({ version: config.minecraft.version, velocityName: config.velocityName }),
+  publicView: (config) => ({ version: config.minecraft.version, serverId: config.serverId, velocityName: config.velocityName }),
 
   render(ctx) {
     const { minecraft: entry, velocityName, jvmOpts, customServerJar } = config(ctx)
@@ -141,9 +157,9 @@ export const minecraft: TemplateDriver<MinecraftConfig> = {
         [runtime.kuvelDiscoveryKey]: runtime.kuvelDiscoveryValue,
         [runtime.kuvelNoSuffixKey]: 'true',
         'kuvel.azisaba.net/initial-server': String(runtime.kuvelInitialServer),
-        ...(runtime.kuvelNameKind === 'label' ? { [runtime.kuvelNameKey]: velocityName } : {}),
       },
-      ...(runtime.kuvelNameKind === 'annotation' ? { annotations: { [runtime.kuvelNameKey]: velocityName } } : {}),
+      // Discord usernames can exceed what a label value allows, so the name is an annotation.
+      annotations: { [runtime.kuvelNameKey]: velocityName },
     }
   },
 

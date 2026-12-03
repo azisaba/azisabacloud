@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
 import { serveStatic } from '@hono/node-server/serve-static'
+import { bodyLimit } from 'hono/body-limit'
+import { defaultLimits, type ApiLimits } from './config.ts'
 import type { Database } from './db.ts'
 import { authRoutes, type DiscordConfig } from './auth.ts'
 import { ApiError } from './errors.ts'
@@ -30,8 +32,21 @@ function errorDetails(error: unknown): unknown {
 export function createApp(config: DiscordConfig, db: Database, catalog: Catalog, request = fetch, placement: Placement = {
   namespaces: { restricted: 'containers-azisabacloud', minecraft: 'minecraft-azisabacloud' },
   velocityPrefix: 'azcloud-', storageClass: 'nfs-client',
-}, cluster?: { runtime: ClusterProvisioner; domain: string }) {
+}, cluster?: { runtime: ClusterProvisioner; domain: string }, limits: ApiLimits = defaultLimits) {
   const app = new Hono<{ Variables: { runtimeRequestId?: string } }>()
+  // JSON APIs accept small bodies only. File uploads stream with their own limit.
+  const limit = (maxSize: number) => bodyLimit({
+    maxSize,
+    onError: () => { throw new ApiError(413, 'payload_too_large', 'Request body is too large') },
+  })
+  const jsonBodyLimit = limit(64 * 1024)
+  // A container spec carries env values of up to 512 KiB in total.
+  const specBodyLimit = limit(640 * 1024)
+  app.use('*', async (c, next) => {
+    if (/^\/api\/v1\/containers\/[^/]+\/files$/.test(c.req.path)) return next()
+    if (/^\/api\/v1\/containers(?:\/[^/]+\/settings)?$/.test(c.req.path)) return specBodyLimit(c, next)
+    return jsonBodyLimit(c, next)
+  })
   app.use('/api/v1/containers/:id/*', async (c, next) => {
     const match = /^\/api\/v1\/containers\/([a-f0-9-]{36})\/(console|files|secrets(?:\/[A-Za-z0-9_]+)?)$/i.exec(c.req.path)
     if (!match) return next()
@@ -50,11 +65,11 @@ export function createApp(config: DiscordConfig, db: Database, catalog: Catalog,
       event: 'runtime_request_finished', ...info, status: c.res.status, durationMs: Date.now() - started,
     }))
   })
-  const authenticated = authRoutes(config, db, request)
+  const authenticated = authRoutes(config, db, request, limits.clientIpHeader)
   const catalogResponse = catalogView(catalog, allDrivers())
   authenticated.get('/api/v1/catalog', (c) => c.json(catalogResponse))
-  authenticated.route('/api/v1', containerRoutes(db, catalog, placement, cluster?.runtime.config))
-  if (cluster) authenticated.route('/api/v1', runtimeRoutes(db, cluster.runtime, cluster.domain, cluster.runtime.config.fileMaxBytes))
+  authenticated.route('/api/v1', containerRoutes(db, catalog, placement, cluster?.runtime.config, limits))
+  if (cluster) authenticated.route('/api/v1', runtimeRoutes(db, cluster.runtime, cluster.domain, cluster.runtime.config.fileMaxBytes, limits))
   app.route('/', authenticated)
 
   app.onError((error, c) => {

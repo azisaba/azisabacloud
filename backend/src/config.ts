@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { allowedImage, repositoryPattern, type Catalog } from './catalog.ts'
 import { defaultSpec, mergeSpec, validEnvName } from './container-spec.ts'
 import type { Placement } from './container-store.ts'
-import type { NetworkPeer, RuntimeConfig } from './render.ts'
+import type { ContainerResources, NetworkPeer, ResourceQuantities, RuntimeConfig } from './render.ts'
 import { driverFor } from './templates/index.ts'
 
 export function required(name: string): string {
@@ -36,6 +36,51 @@ function peer(value: unknown): NetworkPeer {
   return { namespaceSelector: value.namespaceSelector, podSelector: value.podSelector } as NetworkPeer
 }
 
+const quantity = /^\d+(?:\.\d+)?(?:m|[KMGTPE]i?)?$/
+
+function resources(prefix: string, requests: ResourceQuantities, limits: ResourceQuantities): ContainerResources {
+  const read = (name: string, fallback: string) => {
+    const value = process.env[name]?.trim() || fallback
+    if (!quantity.test(value) || !(parseFloat(value) > 0)) throw new Error('Invalid ' + name)
+    return value
+  }
+  return {
+    requests: { cpu: read(prefix + '_CPU_REQUEST', requests.cpu), memory: read(prefix + '_MEMORY_REQUEST', requests.memory) },
+    limits: { cpu: read(prefix + '_CPU_LIMIT', limits.cpu), memory: read(prefix + '_MEMORY_LIMIT', limits.memory) },
+  }
+}
+
+export interface ApiLimits {
+  containersPerUser: number
+  databaseSlotsPerUser: number
+  fileOperations: number
+  fileOperationsPerUser: number
+  logStreams: number
+  logStreamsPerUser: number
+  logStreamSeconds: number
+  clientIpHeader?: string
+}
+
+export const defaultLimits: ApiLimits = {
+  containersPerUser: 3, databaseSlotsPerUser: 4, fileOperations: 8, fileOperationsPerUser: 2,
+  logStreams: 100, logStreamsPerUser: 3, logStreamSeconds: 1800,
+}
+
+export function apiLimits(): ApiLimits {
+  const clientIpHeader = process.env.CLIENT_IP_HEADER?.trim().toLowerCase() || undefined
+  if (clientIpHeader && !/^[a-z0-9-]{1,64}$/.test(clientIpHeader)) throw new Error('Invalid CLIENT_IP_HEADER')
+  return {
+    containersPerUser: integer('MAX_CONTAINERS_PER_USER', 3, 0, 1000),
+    databaseSlotsPerUser: integer('MAX_DATABASES_PER_USER', 4, 0, 2000),
+    fileOperations: integer('MAX_FILE_OPERATIONS', 8, 1, 256),
+    fileOperationsPerUser: integer('MAX_FILE_OPERATIONS_PER_USER', 2, 1, 64),
+    logStreams: integer('MAX_LOG_STREAMS', 100, 1, 10000),
+    logStreamsPerUser: integer('MAX_LOG_STREAMS_PER_USER', 3, 1, 100),
+    logStreamSeconds: integer('LOG_STREAM_MAX_SECONDS', 1800, 60, 43200),
+    clientIpHeader,
+  }
+}
+
 export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig; domain: string } {
   const domain = process.env.CLUSTER_DOMAIN ?? 'cluster.local'
   const placement: Placement = {
@@ -51,8 +96,6 @@ export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig;
     || !/^[a-z0-9][a-z0-9_-]{0,26}$/.test(placement.velocityPrefix)) {
     throw new Error('Invalid Kubernetes placement or Velocity name prefix')
   }
-  const kuvelNameKind = process.env.KUVEL_NAME_KIND ?? 'label'
-  if (kuvelNameKind !== 'label' && kuvelNameKind !== 'annotation') throw new Error('Invalid KUVEL_NAME_KIND')
   const kuvelInitialServer = process.env.KUVEL_INITIAL_SERVER ?? 'false'
   if (kuvelInitialServer !== 'true' && kuvelInitialServer !== 'false') throw new Error('Invalid KUVEL_INITIAL_SERVER')
   const velocityOnlineMode = process.env.VELOCITY_ONLINE_MODE ?? 'true'
@@ -64,7 +107,6 @@ export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig;
     kuvelDiscoveryKey: process.env.KUVEL_DISCOVERY_KEY ?? 'kuvel.azisaba.net/enable-server-discovery',
     kuvelDiscoveryValue: process.env.KUVEL_DISCOVERY_VALUE ?? 'true',
     kuvelNameKey: process.env.KUVEL_NAME_KEY ?? 'kuvel.azisaba.net/preferred-server-name',
-    kuvelNameKind,
     kuvelInitialServer: kuvelInitialServer === 'true',
     kuvelNoSuffixKey: process.env.KUVEL_NO_SUFFIX_KEY ?? 'kuvel.azisaba.net/disable-name-suffix',
     velocityOnlineMode: velocityOnlineMode === 'true',
@@ -74,6 +116,9 @@ export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig;
     operationTimeoutMs: integer('OPERATION_TIMEOUT_SECONDS', 600, 10, 3600) * 1000,
     terminationGraceSeconds: integer('GAME_TERMINATION_GRACE_SECONDS', 120, 30, 600),
     fileMaxBytes: integer('FILE_MAX_BYTES', 64 * 1024 * 1024, 1, 256 * 1024 * 1024),
+    filesResources: resources('FILES', { cpu: '50m', memory: '64Mi' }, { cpu: '500m', memory: '256Mi' }),
+    sqlResources: resources('DB_SQL', { cpu: '100m', memory: '256Mi' }, { cpu: '1', memory: '1Gi' }),
+    redisResources: resources('DB_REDIS', { cpu: '50m', memory: '64Mi' }, { cpu: '500m', memory: '256Mi' }),
     panelPeer: peer(JSON.parse(required('PANEL_PEER'))),
     velocityPeer: peer(JSON.parse(required('VELOCITY_PEER'))),
     databaseAdminPeers: dbPeers.map(peer),
@@ -112,7 +157,6 @@ export function validateCatalog(catalog: Catalog): Catalog {
     series.add(family)
   }
   const ids = new Set<string>()
-  const quantity = /^\d+(?:\.\d+)?(?:m|[KMGTPE]i?)?$/
   for (const plan of catalog.plans) {
     if (typeof plan.id !== 'string' || !plan.id || ids.has(plan.id)
       || ![plan.cpu, plan.memory, plan.storage].every((value) => typeof value === 'string' && quantity.test(value) && parseFloat(value) > 0)) {

@@ -83,13 +83,12 @@ pnpm generate-catalog --output catalog.next.json \
 | `MINECRAFT_NAMESPACE` | security プロファイル `minecraft`（Minecraft テンプレート）の配置先。既定値は `minecraft-azisabacloud` |
 | `CONTAINER_STORAGE_CLASS` | コンテナのデータ用 RWX StorageClass。既定値は `nfs-client` |
 | `VELOCITY_SECRET_NAME`、`VELOCITY_SECRET_KEY` | 各 Minecraft Namespace に配置した既存共有 Secret の名前とキー。キーの既定値は `secret` |
-| `VELOCITY_NAME_PREFIX` | UUID の前に付ける Kuvel 登録名の接頭辞。既定値は `azcloud-` |
+| `VELOCITY_NAME_PREFIX` | Kuvel 登録名の接頭辞。登録名は `<接頭辞><Discordユーザー名>-<サーバーID>` で、Pod の annotation に設定する。既定値は `azcloud-` |
 | `KUVEL_DISCOVERY_KEY`、`KUVEL_NAME_KEY` | Kuvel 用 discovery ラベルと登録名キー。仕様書の公開既定値を使用 |
 | `KUVEL_NO_SUFFIX_KEY` | 接尾辞を無効化するラベルキー。既定値は `kuvel.azisaba.net/disable-name-suffix` |
 | `VELOCITY_ONLINE_MODE` | 既存 Velocity の `online-mode` と同じ値。既定値は `true` |
 | `KUVEL_DISCOVERY_VALUE` | discovery ラベルの値。既定値は `true` |
 | `KUVEL_INITIAL_SERVER` | 新規 StatefulSet のゲーム Pod に付ける `kuvel.azisaba.net/initial-server` の値。既定値は `false` |
-| `KUVEL_NAME_KIND` | 登録名キーを `annotation` または `label` に設定。既定値は `label` |
 | `FILES_IMAGE` | 補助イメージの参照 |
 | `DB_STORAGE_CLASS`、`DB_STORAGE` | 専用 DB の RWO 用 StorageClass と容量。容量の既定値は `5Gi`。新規 opt-in 時の値を保存し、再試行でも使用する |
 | `PANEL_PEER`、`VELOCITY_PEER` | 通信を許可する NetworkPolicy peer の JSON。namespaceSelector と podSelector の両方に matchLabels を指定 |
@@ -98,6 +97,15 @@ pnpm generate-catalog --output catalog.next.json \
 | `OPERATION_TIMEOUT_SECONDS` | readiness・削除待ちの各段階の上限。既定値は 600 秒 |
 | `GAME_TERMINATION_GRACE_SECONDS` | ワールド保存を待つ猶予。既定値は 120 秒 |
 | `FILE_MAX_BYTES` | 1 ファイルのアップロード・ダウンロード上限。既定値は 64 MiB |
+| `WORKER_CONCURRENCY` | ワーカーが並行して実行する操作数。既定値は 4。同じユーザーの操作は同時に 1 つまで |
+| `MAX_CONTAINERS_PER_USER` | 1 ユーザーが所有できるコンテナ数。既定値は 3 |
+| `MAX_DATABASES_PER_USER` | 1 ユーザーが所有するコンテナ全体の専用 DB 枠数。既定値は 4 |
+| `MAX_FILE_OPERATIONS`、`MAX_FILE_OPERATIONS_PER_USER` | API プロセス全体とユーザーごとの同時ファイル操作数。既定値は 8 と 2。超過時は `429` |
+| `MAX_LOG_STREAMS`、`MAX_LOG_STREAMS_PER_USER` | 全体とユーザーごとの同時ログ配信数。既定値は 100 と 3。超過時は `429` |
+| `LOG_STREAM_MAX_SECONDS` | 1 本のログ配信を閉じるまでの秒数。既定値は 1800。フロントエンドは自動で再接続する |
+| `CLIENT_IP_HEADER` | OAuth のレート制限に使うクライアント IP ヘッダー（例: `cf-connecting-ip`）。前段のプロキシが必ず上書きする場合だけ指定する。未指定時は接続元アドレスを使う |
+| `FILES_CPU_REQUEST`、`FILES_MEMORY_REQUEST`、`FILES_CPU_LIMIT`、`FILES_MEMORY_LIMIT` | ファイル管理コンテナのリソース。既定値は 50m・64Mi・500m・256Mi |
+| `DB_SQL_*`、`DB_REDIS_*` | 専用 DB コンテナのリソース。上と同じ接尾辞で指定する。既定値は SQL が 100m・256Mi・1・1Gi、Redis が 50m・64Mi・500m・256Mi |
 
 NetworkPolicy peer の形式は次のとおりです。
 
@@ -123,6 +131,10 @@ Terraform では次の通信を設定します。クラスタの CNI が Network
 Terraform に `backend_image` を指定すると API とワーカーの Deployment、および `azisabacloud-api:3000` の ClusterIP Service を作成します。対象 Namespace に環境変数と `catalog.json` を持つ ConfigMap、`DATABASE_URL` と `DISCORD_CLIENT_SECRET` を持つ Secret を事前に作成します。名前は `backend_config_map` と `backend_secret` で指定できます。既存 HTTPS Ingress のバックエンドにはこの Service を指定します。
 
 作成者以外に操作を許可する場合は、管理者が `container_permissions` に対象のコンテナ ID、Discord ユーザー ID、権限を登録します。閲覧には `read`、起動・停止・削除・DB の有効化・設定・秘密 env と操作履歴には `manage`、ログ・ファイル・コンソール・DB 接続情報にはそれぞれ `logs`、`files`、`console`、`database_connection` が必要です。
+
+ファイル操作は DB の行ロックを転送中に保持せず、`container_file_leases` にリース行を登録してから転送します。削除はリースが切れるのを待ってからリソースを消します。
+
+Minecraft コンテナの作成時には、所有者内で一意なサーバーID（英数字・`_`・`-` の 1〜16 文字）を指定します。Velocity の登録名は作成時の Discord ユーザー名とサーバーIDから作り、変更しません。
 
 コンテナの設定（イメージ、command・args、env、Minecraft の `JVM_OPTS` など）と秘密 env は、管理権限を持つ利用者が保存できます。変更は停止後の次回起動で反映されます。ワーカーは起動のたびに Pod テンプレートを組み立て直し、ハッシュが変わっていれば置き換えます。
 

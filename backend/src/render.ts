@@ -26,12 +26,21 @@ export interface NetworkRule {
   ports: { protocol: 'TCP'; port: number }[]
 }
 
+export interface ResourceQuantities {
+  cpu: string
+  memory: string
+}
+
+export interface ContainerResources {
+  requests: ResourceQuantities
+  limits: ResourceQuantities
+}
+
 export interface RuntimeConfig {
   forwardingSecret: { name: string; key: string }
   kuvelDiscoveryKey: string
   kuvelDiscoveryValue: string
   kuvelNameKey: string
-  kuvelNameKind: 'label' | 'annotation'
   kuvelNoSuffixKey: string
   kuvelInitialServer: boolean
   velocityOnlineMode: boolean
@@ -41,6 +50,9 @@ export interface RuntimeConfig {
   operationTimeoutMs: number
   terminationGraceSeconds: number
   fileMaxBytes: number
+  filesResources: ContainerResources
+  sqlResources: ContainerResources
+  redisResources: ContainerResources
   panelPeer: NetworkPeer
   velocityPeer: NetworkPeer
   databaseAdminPeers: NetworkPeer[]
@@ -224,6 +236,7 @@ export function renderContainer(ctx: RenderContext, databases: DatabaseSlot[], p
         name: 'files', image: runtime.filesImage, args: ['files'],
         env: [secretEnv('FILE_TOKEN', n.files), env('FILE_MAX_BYTES', String(runtime.fileMaxBytes))],
         ports: [{ name: 'http', containerPort: 8080 }],
+        resources: runtime.filesResources,
         readinessProbe: { tcpSocket: { port: 'http' }, periodSeconds: 2 },
         securityContext: containerSecurity(profile),
         volumeMounts: [{ name: 'data', mountPath: '/data' }],
@@ -316,6 +329,7 @@ export function renderDatabase(ctx: RenderContext, slot: DatabaseSlot, image: st
             ],
             ...(redis ? { command: ['sh', '-ec'], args: ['exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$DB_PASSWORD"'] } : {}),
             ports: [{ name: 'database', containerPort: port }],
+            resources: redis ? runtime.redisResources : runtime.sqlResources,
             volumeMounts: [{ name: 'data', mountPath: redis ? '/data' : '/var/lib/mysql' }],
             readinessProbe: redis
               ? { exec: { command: ['sh', '-ec', 'REDISCLI_AUTH="$DB_PASSWORD" redis-cli ping | grep -qx PONG'] }, periodSeconds: 5 }

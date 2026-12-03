@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, readdir } from 'node:fs/promises'
+import { open, readdir, type FileHandle } from 'node:fs/promises'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { isAbsolute, join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { Database } from './db.ts'
 import type { AuthEnvironment } from './auth.ts'
 import { ApiError } from './errors.ts'
+import type { ApiLimits } from './config.ts'
+import { ConcurrencyLimit, KeyedReadWriteLock } from './limits.ts'
 import { ClusterProvisioner } from './provisioner.ts'
 import { requireCapability, requiredSecrets } from './container-routes.ts'
 import { containerSpec, type Container } from './container-store.ts'
@@ -35,8 +39,48 @@ function runtimeFailure(error: unknown): never {
   throw error
 }
 
-export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain: string, maxFileBytes: number) {
+const fileTimeoutMs = 60_000
+// Longer than the request timeout so a lease outlives its request even if cleanup fails.
+const fileLeaseSeconds = 90
+const logRecheckMs = 30_000
+
+const tooLarge = () => new ApiError(413, 'file_too_large', 'File exceeds the upload limit')
+
+/** Fails the stream when more than `limit` bytes pass through it. */
+function byteLimit(limit: number) {
+  let total = 0
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      total += chunk.length
+      callback(total > limit ? tooLarge() : null, chunk)
+    },
+  })
+}
+
+// Streams the request body to the file service and its response back, so no
+// file is held in API memory. Content-Length is required by the file service.
+function forward(url: URL, method: string, token: string, body: Readable | undefined, length: number | undefined, signal: AbortSignal) {
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const request = httpRequest(url, {
+      method, signal, agent: false,
+      headers: { Authorization: 'Bearer ' + token, ...(length === undefined ? {} : { 'Content-Length': length }) },
+    }, resolve)
+    request.on('error', reject)
+    if (!body) return request.end()
+    body.on('error', (error) => request.destroy(error))
+    body.pipe(request)
+  })
+}
+
+export function runtimeRoutes(
+  db: Database, runtime: ClusterProvisioner, domain: string, maxFileBytes: number, apiLimits: ApiLimits,
+) {
   const app = new Hono<AuthEnvironment>()
+  const fileOperations = new ConcurrencyLimit(apiLimits.fileOperations, apiLimits.fileOperationsPerUser,
+    'Too many file operations are in progress. Try again later.')
+  const logStreams = new ConcurrencyLimit(apiLimits.logStreams, apiLimits.logStreamsPerUser,
+    'Too many log streams are open. Close another console and try again.')
+  const fileLocks = new KeyedReadWriteLock()
   const { kube } = runtime
   const pluginDirectory = process.env.PLUGIN_PRESET_DIRECTORY
   if (pluginDirectory && !isAbsolute(pluginDirectory)) throw new Error('PLUGIN_PRESET_DIRECTORY must be absolute')
@@ -51,22 +95,45 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
   }
 
   app.get('/containers/:id/logs', async (c) => {
-    const container = await authorize(db, c.get('user').id, c.req.param('id'), 'logs')
+    const user = c.get('user').id
+    const session = c.get('sessionTokenHash')
+    const container = await authorize(db, user, c.req.param('id'), 'logs')
     active(container)
     const name = container.resource_name + '-0'
     const pod = await kube.get(container.namespace, 'pods', name)
     if (!pod) throw conflict('Container Pod is unavailable')
     kube.verify(pod, container.id)
-    const expires = c.get('sessionExpiresAt').getTime() - Date.now()
+    const expires = Math.min(c.get('sessionExpiresAt').getTime() - Date.now(), apiLimits.logStreamSeconds * 1000)
     if (expires <= 0) throw new ApiError(401, 'unauthenticated', 'Login required')
+    const release = logStreams.acquire(user)
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(expires), c.req.raw.signal])
-    const result = await kube.send(kube.path(container.namespace, 'pods', name)
-      + '/log?container=main&follow=true&tailLines=200', 'GET', undefined, undefined, signal)
+    let result: Awaited<ReturnType<typeof kube.send>>
+    try {
+      result = await kube.send(kube.path(container.namespace, 'pods', name)
+        + '/log?container=main&follow=true&tailLines=200', 'GET', undefined, undefined, signal)
+    } catch (error) {
+      release()
+      throw error
+    }
     if (result.status !== 200) {
       result.stream.destroy()
+      release()
       throw unavailable()
     }
+    // End the stream after logout, session expiry, permission removal or deletion.
+    const recheck = setInterval(() => {
+      void (async () => {
+        const { rowCount } = await db.query(
+          'SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP(6)', [session, user],
+        )
+        if (!rowCount) return controller.abort()
+        active(await authorize(db, user, container.id, 'logs'))
+      })().catch((error: unknown) => {
+        // Keep the stream through transient DB errors; stop on authorization failures.
+        if (error instanceof ApiError) controller.abort()
+      })
+    }, logRecheckMs)
     return streamSSE(c, async (stream) => {
       const close = () => stream.abort()
       signal.addEventListener('abort', close, { once: true })
@@ -94,8 +161,10 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
       } catch {
         if (!signal.aborted) await stream.writeSSE({ event: 'error', data: 'Log stream closed' })
       } finally {
+        clearInterval(recheck)
         signal.removeEventListener('abort', close)
         controller.abort()
+        release()
         await reader.cancel().catch(() => {})
       }
     })
@@ -189,87 +258,103 @@ export function runtimeRoutes(db: Database, runtime: ClusterProvisioner, domain:
 
   app.on(['GET', 'POST', 'PUT', 'DELETE'], '/containers/:id/files', async (c) => {
     const id = checkId(c.req.param('id'))
-    const container = await authorize(db, c.get('user').id, id, 'files')
+    const user = c.get('user').id
+    const method = c.req.method
+    const container = await authorize(db, user, id, 'files')
     active(container)
-    const preset = c.req.method === 'POST' && c.req.query('action') === 'install-plugin'
+    const preset = method === 'POST' && c.req.query('action') === 'install-plugin'
     const path = c.req.query('path') ?? ''
     if (preset) requireCapability(container, 'plugins')
     if (preset && (!pluginDirectory || !pluginJarName.test(path))) throw invalid('Invalid plugin preset')
-    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)])
-    let upload: Uint8Array | undefined
-    if (preset) {
-      const file = await open(join(pluginDirectory!, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-        .catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT' || error.code === 'ELOOP') throw new ApiError(404, 'not_found', 'Plugin preset not found')
-          throw unavailable()
-        })
-      try {
+    let length: number | undefined = method === 'GET' ? undefined : 0
+    if (method === 'PUT') {
+      const declared = c.req.header('Content-Length')
+      if (!declared || !/^\d{1,15}$/.test(declared)) throw new ApiError(411, 'length_required', 'Content-Length is required')
+      length = Number(declared)
+      if (length > maxFileBytes) throw tooLarge()
+    }
+
+    const release = fileOperations.acquire(user)
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(fileTimeoutMs)])
+    let unlock: (() => void) | undefined
+    let file: FileHandle | undefined
+    let lease: string | undefined
+    let cleaned = false
+    const cleanup = async () => {
+      if (cleaned) return
+      cleaned = true
+      release()
+      unlock?.()
+      await file?.close().catch(() => {})
+      if (lease) await db.query('DELETE FROM container_file_leases WHERE id = ?', [lease]).catch(() => {})
+    }
+    try {
+      let body: Readable | undefined
+      if (preset) {
+        file = await open(join(pluginDirectory!, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+          .catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT' || error.code === 'ELOOP') throw new ApiError(404, 'not_found', 'Plugin preset not found')
+            throw unavailable()
+          })
         const info = await file.stat()
         if (!info.isFile()) throw invalid('Invalid plugin preset')
-        if (info.size > maxFileBytes) throw new ApiError(413, 'file_too_large', 'File exceeds the upload limit')
-        const buffer = Buffer.alloc(info.size + 1)
-        let offset = 0
-        while (offset < buffer.length) {
-          const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset)
-          if (!bytesRead) break
-          offset += bytesRead
-        }
-        if (offset !== info.size) throw conflict('Plugin preset changed during installation')
-        upload = buffer.subarray(0, offset)
-      } finally {
-        await file.close()
+        if (info.size > maxFileBytes) throw tooLarge()
+        length = info.size
+        if (length) body = file.createReadStream({ start: 0, end: length - 1, autoClose: false })
+      } else if (method === 'PUT' && length && c.req.raw.body) {
+        body = Readable.fromWeb(c.req.raw.body as import('node:stream/web').ReadableStream).pipe(byteLimit(length))
       }
-    } else if (c.req.method === 'PUT') {
-      const reader = c.req.raw.body?.getReader()
-      const chunks: Uint8Array[] = []
-      let bytes = 0
-      try {
-        while (reader) {
-          const chunk = await reader.read()
-          if (chunk.done) break
-          bytes += chunk.value.byteLength
-          if (bytes > maxFileBytes) throw new ApiError(413, 'file_too_large', 'File exceeds the upload limit')
-          chunks.push(chunk.value)
-        }
-      } finally {
-        await reader?.cancel().catch(() => {})
-      }
-      upload = Buffer.concat(chunks, bytes)
-    }
-    return transaction(db, async (conn) => {
-      // Check the state after acquiring the file lock so queued requests see deletion.
-      await lockFileOperations(conn, id, c.req.method !== 'GET')
-      const current = await authorize(conn, c.get('user').id, id, 'files')
-      active(current)
+
+      // Serialize changes per container in this process, like the former row lock.
+      unlock = await fileLocks.acquire(id, method !== 'GET', signal)
+      // The DB lock is held only while registering a lease, not during the transfer.
+      // Deletion takes the exclusive lock and then waits for active leases to end.
+      const current = await transaction(db, async (conn) => {
+        await lockFileOperations(conn, id)
+        const row = await authorize(conn, user, id, 'files')
+        active(row)
+        const leaseId = randomUUID()
+        await conn.query('INSERT INTO container_file_leases (id, container_id, expires_at) VALUES (?, ?, TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(6)))',
+          [leaseId, id, fileLeaseSeconds])
+        lease = leaseId
+        return row
+      })
       const target = new URL(`http://${host(current, '-files')}:8080/`)
       target.searchParams.set('path', path)
-      const params = c.req.method === 'POST' ? ['action', 'destination'] : c.req.method === 'DELETE' ? ['recursive'] : []
+      const params = method === 'POST' ? ['action', 'destination'] : method === 'DELETE' ? ['recursive'] : []
       for (const param of params) {
         const value = c.req.query(param)
         if (value !== undefined) target.searchParams.set(param, value)
       }
-      const response = await fetch(target, {
-        method: c.req.method, signal,
-        headers: { Authorization: 'Bearer ' + await secret(current, '-files') },
-        body: upload ? Buffer.from(upload) : undefined,
-      }).catch((error: unknown) => { throw unavailable('file_service_connection_failed', error) })
-      if (response.status === 204) return c.body(null, 204)
-      if (![200, 400, 403, 404, 409, 413].includes(response.status)) {
-        await response.body?.cancel()
-        throw unavailable('file_service_bad_status', Object.assign(new Error(), { status: response.status }))
-      }
-      const contents = await response.arrayBuffer().catch((error: unknown) => {
-        throw unavailable('file_service_response_failed', error)
+      const token = await secret(current, '-files')
+      const response = await forward(target, method, token, body, length, signal).catch((error: unknown) => {
+        if (error instanceof ApiError) throw error
+        throw unavailable('file_service_connection_failed', error)
       })
-      const mime = response.headers.get('Content-Type') === 'application/json' ? 'application/json' : 'application/octet-stream'
-      return new Response(contents, {
-        status: response.status,
+      if (response.statusCode === 204) {
+        response.destroy()
+        await cleanup()
+        return c.body(null, 204)
+      }
+      if (![200, 400, 403, 404, 409, 413].includes(response.statusCode ?? 0)) {
+        response.destroy()
+        throw unavailable('file_service_bad_status', Object.assign(new Error(), { status: response.statusCode }))
+      }
+      response.once('close', () => void cleanup())
+      const mime = response.headers['content-type'] === 'application/json' ? 'application/json' : 'application/octet-stream'
+      const size = response.headers['content-length']
+      return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
+        status: response.statusCode,
         headers: {
           'Content-Type': mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+          ...(size && /^\d+$/.test(size) ? { 'Content-Length': size } : {}),
           ...(mime === 'application/octet-stream' ? { 'Content-Disposition': 'attachment' } : {}),
         },
       })
-    })
+    } catch (error) {
+      await cleanup()
+      throw error
+    }
   })
   return app
 }

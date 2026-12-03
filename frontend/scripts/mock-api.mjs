@@ -25,7 +25,11 @@ const containers = [
     desiredState: 'stopped',
     observedState: 'stopped',
     databases: disabled,
-    minecraft: { version: '1.21.11', velocityName: 'azcloud-mock' },
+    minecraft: {
+      version: '1.21.11',
+      serverId: 'sample',
+      velocityName: 'azcloud-mock-user-sample',
+    },
   },
   {
     id: botId,
@@ -55,7 +59,12 @@ const settings = new Map([
     id,
     {
       spec: { env: {} },
-      templateConfig: { version: '1.21.11', jvmOpts: '', customServerJar: '' },
+      templateConfig: {
+        version: '1.21.11',
+        serverId: 'sample',
+        jvmOpts: '',
+        customServerJar: '',
+      },
       lockedSpec,
     },
   ],

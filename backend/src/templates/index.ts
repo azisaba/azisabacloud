@@ -29,6 +29,7 @@ export interface CreateContext {
   catalog: Catalog
   containerId: string
   placement: Placement
+  owner: { id: string; username: string }
 }
 
 /** Connection details the API layer resolves for a console command. */
@@ -54,7 +55,7 @@ export interface TemplateDriver<Config = unknown> {
   /** Validates `templateConfig` on creation. */
   create(input: unknown, ctx: CreateContext): Config
   /** Records template data outside the containers table, inside the creation transaction. */
-  onCreate?(db: Connection, containerId: string, config: Config): Promise<void>
+  onCreate?(db: Connection, containerId: string, config: Config, ownerId: string): Promise<void>
   /** Validates a partial `templateConfig` from the settings API. */
   patch(current: Config, input: unknown): Config
   /** templateConfig as returned by the settings API. */

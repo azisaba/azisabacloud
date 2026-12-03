@@ -56,7 +56,7 @@ export type Container = {
   desiredState: 'stopped' | 'running' | 'deleting'
   observedState: ObservedState
   databases: Databases
-  minecraft?: { version: string; velocityName: string }
+  minecraft?: { version: string; serverId: string; velocityName: string }
 }
 export type MinecraftVersion = {
   version: string
@@ -92,6 +92,7 @@ export type Catalog = {
 }
 export type TemplateConfig = {
   version: string
+  serverId: string
   jvmOpts: string
   customServerJar: string
 }
@@ -241,11 +242,18 @@ function clearSession() {
   verifiedUser = undefined
   sessionRevision++
 
+  removeStoredOperations('sessionStorage')
+  removeStoredOperations('localStorage')
+}
+
+export function removeStoredOperations(
+  kind: 'localStorage' | 'sessionStorage',
+) {
   try {
-    for (let index = sessionStorage.length - 1; index >= 0; index--) {
-      const key = sessionStorage.key(index)
-      if (key?.startsWith('azisabacloud:operations:'))
-        sessionStorage.removeItem(key)
+    const storage = window[kind]
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index)
+      if (key?.startsWith('azisabacloud:operations:')) storage.removeItem(key)
     }
   } catch {
     // Storage may be unavailable in a restricted browser context.

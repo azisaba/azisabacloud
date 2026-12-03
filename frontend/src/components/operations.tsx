@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Link, useRouter } from '@tanstack/react-router'
 import { Bell } from 'lucide-react'
-import { ApiError, api, errorMessage } from '#/lib/api'
+import { ApiError, api, errorMessage, removeStoredOperations } from '#/lib/api'
 import type { DatabaseSlot, Operation, OperationKind } from '#/lib/api'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { Button } from '#/components/ui/button'
@@ -53,12 +53,9 @@ function pending(entry: Entry) {
   return entry.state === 'pending' || entry.state === 'running'
 }
 
-function restore(
-  key: string,
-  storage: 'localStorage' | 'sessionStorage' = 'localStorage',
-): Array<Entry> {
+function restore(key: string): Array<Entry> {
   try {
-    const value = JSON.parse(window[storage].getItem(key) ?? '[]')
+    const value = JSON.parse(sessionStorage.getItem(key) ?? '[]')
     return Array.isArray(value) ? value : []
   } catch {
     return []
@@ -74,14 +71,9 @@ export function OperationProvider({
 }) {
   const key = `azisabacloud:operations:${userId}`
   const router = useRouter()
-  const [entries, setEntries] = useState(() => {
-    const saved = restore(key)
-    const ids = new Set(saved.map((entry) => entry.id))
-    return [
-      ...saved,
-      ...restore(key, 'sessionStorage').filter((entry) => !ids.has(entry.id)),
-    ]
-  })
+  // History stays in this tab only and is cleared at logout, so it does not
+  // remain on a shared device after the session ends.
+  const [entries, setEntries] = useState(() => restore(key))
   const [toasts, setToasts] = useState<Array<Entry>>([])
   const latest = useRef(entries)
   const kick = useRef<() => void>(() => {})
@@ -96,8 +88,7 @@ export function OperationProvider({
       .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
       .filter((item) => pending(item) || ++finished <= 20)
     try {
-      localStorage.setItem(key, JSON.stringify(latest.current))
-      sessionStorage.removeItem(key)
+      sessionStorage.setItem(key, JSON.stringify(latest.current))
     } catch {
       // Progress is still available in the current page.
     }
@@ -105,15 +96,8 @@ export function OperationProvider({
   }
 
   useEffect(() => {
-    // Preserve notifications from before local storage was introduced.
-    try {
-      if (sessionStorage.getItem(key) !== null) {
-        localStorage.setItem(key, JSON.stringify(latest.current))
-        sessionStorage.removeItem(key)
-      }
-    } catch {
-      // Storage may be unavailable in a restricted browser context.
-    }
+    // Remove history that earlier versions kept in local storage.
+    removeStoredOperations('localStorage')
 
     const controller = new AbortController()
     const fetching = new Set<string>()

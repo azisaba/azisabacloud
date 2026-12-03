@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Hono, type Context } from 'hono'
-import type { Database } from './db.ts'
+import type { Connection, Database } from './db.ts'
+import type { ApiLimits } from './config.ts'
 import { allowedImage, type Catalog, type Engine, type Preset } from './catalog.ts'
 import type { AuthEnvironment } from './auth.ts'
 import { ApiError } from './errors.ts'
@@ -137,7 +138,35 @@ function resolveTemplate(catalog: Catalog, value: unknown): { driver?: TemplateD
   throw invalid('Unknown template')
 }
 
-export function containerRoutes(db: Database, catalog: Catalog, placement: Placement, databaseStorage?: DatabaseStorage) {
+const quotaExceeded = (message: string) => new ApiError(409, 'quota_exceeded', message)
+
+export type Quotas = Pick<ApiLimits, 'containersPerUser' | 'databaseSlotsPerUser'>
+
+// Locks the owner's row so concurrent requests cannot exceed the quota together.
+async function checkQuota(conn: Connection, owner: string, quotas: Quotas, containers: number, databaseSlots: number) {
+  await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [owner])
+  if (containers) {
+    const { rows: [count] } = await conn.query<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM containers WHERE owner_id = ? AND deleted_at IS NULL', [owner],
+    )
+    if (Number(count.total) + containers > quotas.containersPerUser) {
+      throw quotaExceeded(`You can own up to ${quotas.containersPerUser} containers`)
+    }
+  }
+  if (databaseSlots) {
+    const { rows: [count] } = await conn.query<{ total: number }>(`
+      SELECT COUNT(*) AS total FROM database_slots d JOIN containers c ON c.id = d.container_id
+      WHERE c.owner_id = ? AND c.deleted_at IS NULL
+    `, [owner])
+    if (Number(count.total) + databaseSlots > quotas.databaseSlotsPerUser) {
+      throw quotaExceeded(`Your containers can use up to ${quotas.databaseSlotsPerUser} databases in total`)
+    }
+  }
+}
+
+export function containerRoutes(
+  db: Database, catalog: Catalog, placement: Placement, databaseStorage: DatabaseStorage | undefined, quotas: Quotas,
+) {
   const app = new Hono<AuthEnvironment>()
 
   app.get('/containers', async (c) => {
@@ -166,7 +195,7 @@ export function containerRoutes(db: Database, catalog: Catalog, placement: Place
   })
 
   app.post('/containers', async (c) => {
-    const user = c.get('user').id
+    const { id: user, username } = c.get('user')
     const input = await body(c)
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (!name || name.length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw invalid('Invalid container name')
@@ -185,9 +214,10 @@ export function containerRoutes(db: Database, catalog: Catalog, placement: Place
     const operationId = await transaction(db, (conn) => idempotent(conn, user, 'container:create', key(c), fingerprint, async () => {
       const plan = catalog.plans.find((entry) => entry.id === input.planId)
       if (!plan) throw invalid('Unknown plan')
+      await checkQuota(conn, user, quotas, 1, selections.length)
       const id = randomUUID()
       const config = driver
-        ? driver.create(input.templateConfig ?? {}, { catalog, containerId: id, placement })
+        ? driver.create(input.templateConfig ?? {}, { catalog, containerId: id, placement, owner: { id: user, username } })
         : preset ? { secretEnvNames: preset.secretEnvNames } : null
       const template = driver?.id ?? preset?.id ?? null
       const namespace = placement.namespaces[profileOf({ template } as Container).security]
@@ -199,7 +229,7 @@ export function containerRoutes(db: Database, catalog: Catalog, placement: Place
       `, [id, user, name, template, namespace, 'ct-' + id.replaceAll('-', ''), placement.storageClass,
         JSON.stringify(plan), JSON.stringify(userSpec(spec, driver?.lockedSpec ?? [])),
         config === null ? null : JSON.stringify(config)])
-      await driver?.onCreate?.(conn, id, config)
+      await driver?.onCreate?.(conn, id, config, user)
       await conn.query('INSERT INTO container_file_operations (container_id) VALUES (?)', [id])
       for (const selection of selections) {
         await optIn(conn, id, selection.slot, selection, () => databaseImage(catalog, selection), databaseStorage)
@@ -287,6 +317,10 @@ export function containerRoutes(db: Database, catalog: Catalog, placement: Place
           if (container.deleted_at) throw new ApiError(404, 'not_found', 'Container not found')
           requireCapability(container, 'databases')
           await ensureIdle(conn, container, 'database')
+          // Retrying a failed slot reuses its row; only a new slot counts against the owner's quota.
+          if (!(await slots(conn, id)).some((entry) => entry.slot === slot)) {
+            await checkQuota(conn, container.owner_id, quotas, 0, 1)
+          }
           await optIn(conn, id, slot, data, () => databaseImage(catalog, data), databaseStorage)
           return enqueue(conn, user, id, 'database', slot)
         })
