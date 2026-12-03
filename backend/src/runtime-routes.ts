@@ -225,7 +225,8 @@ export function runtimeRoutes(
       if (envBytes(decoded) + envBytes(containerSpec(container).env) > limits.envTotalBytes) {
         throw invalid('Environment variables and secrets are too large')
       }
-    } else if (!existing.data?.[name]) {
+    } else if (!Object.hasOwn(existing.data ?? {}, name)) {
+      // Test presence, not truthiness: an empty secret value is stored as an empty string.
       return c.body(null, 204)
     }
     await kube.patchSecret(container.namespace, names(container).env, container.id, { [name]: value }).catch(runtimeFailure)
