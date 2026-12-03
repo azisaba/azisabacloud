@@ -11,8 +11,7 @@
 ├─ テンプレートなし（カスタム）  イメージなどを利用者がすべて指定する
 ├─ プリセットテンプレート        初期値の組み合わせ。作成後は普通のコンテナと変わらない
 │   ├─ discord-bot-node / discord-bot-python
-│   ├─ github-runner
-│   └─ claude-self-hosted
+│   └─ github-runner
 └─ 管理テンプレート              ドライバが設定を組み立て、機能を足す
     └─ minecraft                イメージとバージョンの選択、Velocity 転送、Kuvel、RCON コンソール
 ```
@@ -33,7 +32,6 @@
 | `image` | 許可リポジトリのタグか digest。起動前に digest に固定する | 必須（テンプレートが決める場合を除く） |
 | `command`・`args` | ENTRYPOINT と CMD の上書き | イメージの既定 |
 | `env` | 環境変数 | なし |
-| `secretEnvNames` | 秘密 env の名前一覧。値は Secret にだけ置く | なし |
 | `mountPath` | 永続ボリュームのマウント先 | `/data` |
 | `runAsUser`・`runAsGroup` | 実行する UID・GID（root は不可） | 1000/1000 |
 | `planId` | CPU、メモリ、容量 | 必須 |
@@ -63,10 +61,10 @@ API と画面は、テンプレート名ではなく機能の有無で分岐す�
 
 ### 3.1 プリセットテンプレート
 
-カタログの `templates` に、次の形式で登録する。
+カタログの `presets` に、次の形式で登録する。カタログ全体は `{plans, minecraft: {versions}, presets, images: {allowedRepositories}, databases}` とする。
 
 ```jsonc
-{ "id": "discord-bot-node", "kind": "preset", "label": "Discord Bot (Node.js)",
+{ "id": "discord-bot-node", "label": "Discord Bot (Node.js)",
   "description": "...", "spec": { "image": "node:22", "command": ["sh", "-c", "cd /data && npm ci && node ."], "mountPath": "/data" },
   "secretEnvNames": ["DISCORD_TOKEN"] }
 ```
@@ -74,7 +72,7 @@ API と画面は、テンプレート名ではなく機能の有無で分岐す�
 - 作成画面では、テンプレートの値が初期値として入る。利用者はそれを変更できる（イメージは許可リポジトリの範囲内に限る）。
 - `secretEnvNames` は「入力を促す秘密 env の名前」で、作成後の画面に未設定の項目として表示する。
 - 作成したコンテナにはテンプレート ID を記録するが、テンプレートの定義を後から変えても既存のコンテナには影響しない。
-- 第一弾では `discord-bot-node`、`discord-bot-python`、`github-runner`、`claude-self-hosted` を用意する。中身は実環境の検証で確定する。
+- 第一弾では `discord-bot-node`、`discord-bot-python`、`github-runner` を用意する。中身は実環境の検証で確定する。Claude Code のセルフホスト環境は、使うイメージと要件が決まってから追加する。
 
 ### 3.2 管理テンプレート（ドライバ）
 
@@ -106,7 +104,7 @@ interface TemplateDriver<Config> {
 | 予約する env | `EULA`、`TYPE`、`VERSION`、`PAPER_*`、`CUSTOM_SERVER`、`RCON_*`、`ENABLE_RCON`、`JVM_OPTS`、`INIT_MEMORY`、`MAX_MEMORY`、`ONLINE_MODE`、`OVERRIDE_SERVER_PROPERTIES`、`SKIP_DOWNLOAD_DEFAULTS`、`AZCLOUD_*` |
 | 追加する機能 | `console`（RCON）、`velocity` |
 | プロファイル | security `minecraft`、network `game` |
-| 組み立てに加えるもの | itzg 用の env、Velocity 転送設定の init コンテナ、Kuvel のラベル、ポート 25565 と 25575、`mc-health` probe、メインコンテナ名 `minecraft` |
+| 組み立てに加えるもの | itzg 用の env、Velocity 転送設定の init コンテナ、Kuvel のラベル、ポート 25565 と 25575、`mc-health` probe、RCON の Secret（`<name>-rcon`）と headless Service |
 | 受信 | Velocity から 25565、パネルから 25575 |
 | 専用テーブル | `minecraft_containers`：`container_id`、`minecraft_version`、`velocity_name`（UNIQUE） |
 
@@ -118,7 +116,7 @@ Paper の採用、対応するバージョンの選び方、Kuvel、modern forwa
 
 | テーブル | 内容 |
 | --- | --- |
-| `containers` | `id`、`owner_id`、`name`、`template`（`varchar(64)`、NULL はカスタム）、`namespace`、`resource_name`、`spec`（JSON）、`template_config`（JSON）、`desired_state`、`observed_state`、`deleted_at` |
+| `containers` | `id`、`owner_id`、`name`、`template`（`varchar(64)`、NULL はカスタム）、`namespace`、`resource_name`、`storage_class`、`plan`（JSON）、`spec`（JSON、env を含む）、`template_config`（JSON）、`resolved_image`、`desired_state`、`observed_state`、`deleted_at` |
 | `minecraft_containers` | `container_id`（主キー）、`minecraft_version`、`velocity_name`（UNIQUE） |
 | `container_permissions` | 権限は `read`、`manage`、`logs`、`files`、`console`、`database_connection` |
 | `container_file_operations` | 旧 `server_file_operations` と同じ役割 |
@@ -146,7 +144,7 @@ selector には、変わることのない `container` と `component` だけを
 - **起動時の反映**：起動操作では、停止中の StatefulSet について、組み立て直した Pod テンプレートと現在のテンプレートを比べ、差分があればテンプレート全体を置き換えてから scale する（現行の `updateGameEnvironment` はこの仕組みに置き換え、env 以外の変更も同じ方法で反映する）。設定変更は保存しても稼働中のコンテナを再起動せず、次の起動で反映する。
 - **イメージの固定**：利用者が指定したイメージは、次の起動前に `crane digest` で digest に解決して保存する。管理テンプレートが決めるイメージはドライバに従う（`minecraft` は従来どおりタグを使う）。
 - **状態判定**：起動完了はメインコンテナの Ready で判定する（probe は管理テンプレートだけが設定する）。停止完了は Pod の終了で判定する。`CrashLoopBackOff`、イメージ取得の失敗、設定エラーは `error` とする。
-- env の値に含まれる `$` はエスケープし、`$(VAR)` が展開されないようにする。ファイル管理サービスは、コンテナと同じ UID・GID で動かす。
+- メインコンテナの名前は、テンプレートによらず `main` とする。env の値、`command`、`args` に含まれる `$` は `$$` にエスケープし、`$(VAR)` が展開されないようにする。ファイル管理サービスは、コンテナと同じ UID・GID で動かす。
 
 ## 7. 専用 DB 枠と秘密 env
 
@@ -162,9 +160,9 @@ selector には、変わることのない `container` と `component` だけを
 | --- | --- |
 | `GET /catalog` | `plans`、`templates`（プリセットと管理テンプレートの一覧と入力欄の情報）、`images.allowedRepositories`、`databases` |
 | `GET /containers`、`GET /containers/{id}` | `id`、`name`、`template`、`capabilities`、`image`（指定値と解決済みの値）、`plan`、希望状態、観測状態、DB 枠、テンプレートの公開情報（例：`minecraft: {version, velocityName}`） |
-| `POST /containers` | `{name, planId, template?, spec?, env?, databases?, templateConfig?}`。`template` を省略するとカスタム。管理テンプレートが固定する項目を指定すると `400`。`Idempotency-Key` が必要 |
-| `GET /containers/{id}/settings`、`PATCH …` | `{spec, env, templateConfig}` の取得と部分更新。`manage` 権限が必要。操作の実行中と削除中は `409`。反映は次の起動時 |
-| `GET /containers/{id}/secrets` | 秘密 env の名前一覧と、テンプレートが求める未設定の名前 |
+| `POST /containers` | `{name, planId, template?, spec?, databases?, templateConfig?}`。env は `spec.env` に入れる。`template` を省略するとカスタム。管理テンプレートが固定する項目を指定すると `400`。`Idempotency-Key` が必要 |
+| `GET /containers/{id}/settings`、`PATCH …` | `{spec, templateConfig, lockedSpec}` を返し、`{spec?, templateConfig?}` で部分更新する。イメージを変えると解決済みの digest を消す。`manage` 権限が必要。操作の実行中と削除中は `409`。反映は次の起動時 |
+| `GET /containers/{id}/secrets` | `{names, missing}`。設定済みの名前と、テンプレートが求める未設定の名前 |
 | `PUT /containers/{id}/secrets/{name}`、`DELETE …` | 値の書き込みと削除。Secret の払い出し前は `409` |
 | `POST /containers/{id}/start`、`/stop`、`/restart`、`DELETE /containers/{id}` | 従来どおり。`202` と `operationId` を返す |
 | `GET /operations/{operationId}` | 従来どおり。`containerId` を返す |
@@ -180,7 +178,7 @@ selector には、変わることのない `container` と `component` だけを
 | 項目 | 制限 |
 | --- | --- |
 | `command`・`args` | それぞれ64要素以下で、各要素は4,096文字以下 |
-| env・秘密 env の名前 | `^[A-Za-z_][A-Za-z0-9_]*$` に一致し、予約名でないもの。合計100個以下 |
+| env・秘密 env の名前 | `^[A-Za-z_][A-Za-z0-9_]*$` に一致し、予約名でないもの。env と秘密 env はそれぞれ100個以下 |
 | env の値 | 1つあたり32KiB 以下。秘密 env を合わせた合計は 512KiB 以下 |
 | `mountPath` | `/` で始まる絶対パス。`/`、`/proc`、`/sys`、`/dev` とその配下は不可 |
 | UID・GID | 1〜65535 |
@@ -191,7 +189,7 @@ selector には、変わることのない `container` と `component` だけを
 - Namespace `containers-azisabacloud` を追加し、PSA ラベル（`enforce: restricted`）、default-deny、network プロファイルごとの egress、パネル用の Role と RoleBinding を設定する。
 - egress の規則は、Pod のラベル `azisabacloud.net/network-profile` を対象に、プロファイル単位で Terraform が管理する。
 - Role では、`secrets` に `patch`（秘密 env の書き込み用）を追加する。`pods/exec` は付けない。
-- 設定値：`CONTAINER_NAMESPACES`（security プロファイルから Namespace への対応表）、`EGRESS_DENY_EXTRA_CIDRS`。
+- 設定値：バックエンドの環境変数 `CONTAINER_NAMESPACE`、`MINECRAFT_NAMESPACE`、`CONTAINER_STORAGE_CLASS`。Terraform の変数 `container_namespaces`、`dns_egress`、`internet_egress_denied_cidrs`、`internet_egress_extra_denied_cidrs`。
 
 ## 10. フロントエンド
 

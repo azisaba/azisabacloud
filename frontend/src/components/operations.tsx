@@ -19,7 +19,7 @@ type Accepted = {
   id: string
   name: string
   kind: OperationKind
-  serverId?: string
+  containerId?: string
   slot?: DatabaseSlot
 }
 type Entry = Accepted & {
@@ -134,7 +134,7 @@ export function OperationProvider({
         if (controller.signal.aborted) return
         const next: Entry = {
           ...entry,
-          serverId: operation.serverId,
+          containerId: operation.containerId,
           state: operation.state,
           message: operation.failureReason ?? undefined,
         }
@@ -147,11 +147,11 @@ export function OperationProvider({
           if (
             next.kind === 'delete' &&
             next.state === 'succeeded' &&
-            path[1] === 'servers' &&
-            path[2] === next.serverId
+            path[1] === 'containers' &&
+            path[2] === next.containerId
           ) {
             await router.navigate({
-              to: '/servers',
+              to: '/containers',
               replace: true,
               ignoreBlocker: true,
             })
@@ -295,14 +295,14 @@ export function OperationBell() {
             {entry.message && <p className="break-all">{entry.message}</p>}
             {entry.kind === 'create' &&
               entry.state === 'succeeded' &&
-              entry.serverId && (
+              entry.containerId && (
                 <Link
                   className="underline"
-                  to="/servers/$serverId"
-                  params={{ serverId: entry.serverId }}
+                  to="/containers/$containerId"
+                  params={{ containerId: entry.containerId }}
                   onClick={() => setOpen(false)}
                 >
-                  サーバーを開く
+                  コンテナを開く
                 </Link>
               )}
           </li>

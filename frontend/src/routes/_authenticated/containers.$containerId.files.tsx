@@ -56,26 +56,27 @@ function validPathSegment(name: string) {
   )
 }
 
-export const Route = createFileRoute('/_authenticated/servers/$serverId/files')(
-  {
-    validateSearch: (input: Record<string, unknown>) => ({
-      path: typeof input.path === 'string' ? input.path : '',
-    }),
-    component: FilePage,
-  },
-)
-const detail = getRouteApi('/_authenticated/servers/$serverId')
+export const Route = createFileRoute(
+  '/_authenticated/containers/$containerId/files',
+)({
+  validateSearch: (input: Record<string, unknown>) => ({
+    path: typeof input.path === 'string' ? input.path : '',
+  }),
+  component: FilePage,
+})
+const detail = getRouteApi('/_authenticated/containers/$containerId')
 const editorLimit = 1024 * 1024
 
 function FilePage() {
-  const server = detail.useLoaderData()
+  const container = detail.useLoaderData()
   const { path } = Route.useSearch()
   return (
     <Files
-      key={JSON.stringify([server.id, path])}
-      serverId={server.id}
+      key={JSON.stringify([container.id, path])}
+      containerId={container.id}
       path={path}
-      deleting={server.desiredState === 'deleting'}
+      deleting={container.desiredState === 'deleting'}
+      plugins={container.capabilities.includes('plugins')}
     />
   )
 }
@@ -89,13 +90,15 @@ function fileError(error: unknown) {
 }
 
 function Files({
-  serverId,
+  containerId,
   path,
   deleting,
+  plugins,
 }: {
-  serverId: string
+  containerId: string
   path: string
   deleting: boolean
+  plugins: boolean
 }) {
   const [selectedPlugins, setSelectedPlugins] = useState<Array<string>>([])
   const [pluginPresets, setPluginPresets] = useState<Array<string>>([])
@@ -129,14 +132,14 @@ function Files({
   })
 
   function url(targetPath: string, options?: Record<string, string>) {
-    return `/servers/${serverId}/files?${new URLSearchParams({ path: targetPath, ...options })}`
+    return `/containers/${containerId}/files?${new URLSearchParams({ path: targetPath, ...options })}`
   }
   const listingUrl = url(path)
 
   useEffect(() => {
-    if (path && path !== 'plugins') return
+    if (!plugins || (path && path !== 'plugins')) return
     const controller = new AbortController()
-    void api<Array<string>>(`/servers/${serverId}/plugin-presets`, {
+    void api<Array<string>>(`/containers/${containerId}/plugin-presets`, {
       signal: controller.signal,
     }).then(
       (presets) => {
@@ -145,7 +148,7 @@ function Files({
       () => {},
     )
     return () => controller.abort()
-  }, [path, serverId])
+  }, [path, containerId, plugins])
 
   async function installSelectedPlugins() {
     if (unavailable || !selectedPlugins.length) return
@@ -509,8 +512,8 @@ function Files({
                 <BreadcrumbLink
                   render={
                     <Link
-                      to="/servers/$serverId/files"
-                      params={{ serverId }}
+                      to="/containers/$containerId/files"
+                      params={{ containerId }}
                       search={{ path: '' }}
                     />
                   }
@@ -533,8 +536,8 @@ function Files({
                       <BreadcrumbLink
                         render={
                           <Link
-                            to="/servers/$serverId/files"
-                            params={{ serverId }}
+                            to="/containers/$containerId/files"
+                            params={{ containerId }}
                             search={{ path: prefix }}
                           />
                         }
@@ -630,7 +633,7 @@ function Files({
             <ProgressValue />
           </Progress>
           <p role="status" className="text-sm text-muted-foreground">
-            {uploadProgress.saving ? 'サーバーに保存中…' : '送信中…'}
+            {uploadProgress.saving ? 'コンテナに保存中…' : '送信中…'}
           </p>
         </div>
       )}
@@ -730,8 +733,8 @@ function Files({
                     <>
                       <Folder className="size-4 shrink-0" />
                       <Link
-                        to="/servers/$serverId/files"
-                        params={{ serverId }}
+                        to="/containers/$containerId/files"
+                        params={{ containerId }}
                         search={{ path: relative(entry.name) }}
                         className="break-all underline"
                       >

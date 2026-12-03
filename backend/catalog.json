@@ -1,71 +1,4 @@
 {
-  "minecraftVersions": [
-    {
-      "version": "26.3",
-      "imageTag": "java25-jdk",
-      "paperBuild": 271
-    },
-    {
-      "version": "26.2",
-      "imageTag": "java25-jdk",
-      "paperBuild": 135
-    },
-    {
-      "version": "26.1.2",
-      "imageTag": "java25-jdk",
-      "paperBuild": 74
-    },
-    {
-      "version": "1.21.11",
-      "imageTag": "java21-jdk",
-      "paperBuild": 132
-    },
-    {
-      "version": "1.20.6",
-      "imageTag": "java21-jdk",
-      "paperBuild": 151
-    },
-    {
-      "version": "1.19.4",
-      "imageTag": "java17-jdk",
-      "paperBuild": 550
-    },
-    {
-      "version": "1.18.2",
-      "imageTag": "java17-jdk",
-      "paperBuild": 388
-    },
-    {
-      "version": "1.17.1",
-      "imageTag": "java17-jdk",
-      "paperBuild": 411
-    },
-    {
-      "version": "1.16.5",
-      "imageTag": "java11-jdk",
-      "paperBuild": 794
-    },
-    {
-      "version": "1.15.2",
-      "imageTag": "java11-jdk",
-      "paperBuild": 393
-    },
-    {
-      "version": "1.14.4",
-      "imageTag": "java11-jdk",
-      "paperBuild": 245
-    },
-    {
-      "version": "1.13.2",
-      "imageTag": "java11-jdk",
-      "paperBuild": 657
-    },
-    {
-      "version": "1.12.2",
-      "imageTag": "java11-jdk",
-      "paperBuild": 1620
-    }
-  ],
   "plans": [
     {
       "id": "micro",
@@ -128,6 +61,148 @@
       "storage": "10Gi"
     }
   ],
+  "minecraft": {
+    "versions": [
+      {
+        "version": "26.3",
+        "imageTag": "java25-jdk",
+        "paperBuild": 271
+      },
+      {
+        "version": "26.2",
+        "imageTag": "java25-jdk",
+        "paperBuild": 135
+      },
+      {
+        "version": "26.1.2",
+        "imageTag": "java25-jdk",
+        "paperBuild": 74
+      },
+      {
+        "version": "1.21.11",
+        "imageTag": "java21-jdk",
+        "paperBuild": 132
+      },
+      {
+        "version": "1.20.6",
+        "imageTag": "java21-jdk",
+        "paperBuild": 151
+      },
+      {
+        "version": "1.19.4",
+        "imageTag": "java17-jdk",
+        "paperBuild": 550
+      },
+      {
+        "version": "1.18.2",
+        "imageTag": "java17-jdk",
+        "paperBuild": 388
+      },
+      {
+        "version": "1.17.1",
+        "imageTag": "java17-jdk",
+        "paperBuild": 411
+      },
+      {
+        "version": "1.16.5",
+        "imageTag": "java11-jdk",
+        "paperBuild": 794
+      },
+      {
+        "version": "1.15.2",
+        "imageTag": "java11-jdk",
+        "paperBuild": 393
+      },
+      {
+        "version": "1.14.4",
+        "imageTag": "java11-jdk",
+        "paperBuild": 245
+      },
+      {
+        "version": "1.13.2",
+        "imageTag": "java11-jdk",
+        "paperBuild": 657
+      },
+      {
+        "version": "1.12.2",
+        "imageTag": "java11-jdk",
+        "paperBuild": 1620
+      }
+    ]
+  },
+  "presets": [
+    {
+      "id": "discord-bot-node",
+      "label": "Discord Bot (Node.js)",
+      "description": "/data に置いた Node.js の Bot を npm start で起動します。トークンは秘密 env の DISCORD_TOKEN で渡します。",
+      "spec": {
+        "image": "node:22",
+        "command": [
+          "sh",
+          "-c",
+          "cd /data && if [ -f package-lock.json ]; then npm ci; else npm install; fi && exec npm start"
+        ],
+        "mountPath": "/data",
+        "runAsUser": 1000,
+        "runAsGroup": 1000
+      },
+      "secretEnvNames": [
+        "DISCORD_TOKEN"
+      ]
+    },
+    {
+      "id": "discord-bot-python",
+      "label": "Discord Bot (Python)",
+      "description": "/data の requirements.txt を仮想環境にインストールし、main.py を起動します。トークンは秘密 env の DISCORD_TOKEN で渡します。",
+      "spec": {
+        "image": "python:3.13-slim",
+        "command": [
+          "sh",
+          "-c",
+          "cd /data && { [ -d .venv ] || python -m venv .venv; } && . .venv/bin/activate && pip install -r requirements.txt && exec python main.py"
+        ],
+        "env": {
+          "HOME": "/data",
+          "PIP_NO_CACHE_DIR": "1"
+        },
+        "mountPath": "/data",
+        "runAsUser": 1000,
+        "runAsGroup": 1000
+      },
+      "secretEnvNames": [
+        "DISCORD_TOKEN"
+      ]
+    },
+    {
+      "id": "github-runner",
+      "label": "GitHub Actions ランナー",
+      "description": "起動のたびに GITHUB_PAT で登録トークンを取得し、RUNNER_SCOPE（repos/owner/repo または orgs/org）にランナーを登録します。Docker を使うジョブは動きません。",
+      "spec": {
+        "image": "ghcr.io/actions/actions-runner:latest",
+        "command": [
+          "sh",
+          "-c",
+          "set -eu\ntoken=$(curl -fsSL -X POST -H \"Authorization: Bearer $GITHUB_PAT\" -H \"Accept: application/vnd.github+json\" \"https://api.github.com/$RUNNER_SCOPE/actions/runners/registration-token\" | sed -n 's/.*\"token\": *\"\\([^\"]*\\)\".*/\\1/p')\n./config.sh --unattended --replace --url \"https://github.com/${RUNNER_SCOPE#*/}\" --token \"$token\" --name \"${RUNNER_NAME:-$HOSTNAME}\" --labels \"${RUNNER_LABELS:-azisabacloud}\" --work /home/runner/_work\nexec ./run.sh"
+        ],
+        "env": {
+          "RUNNER_SCOPE": "repos/OWNER/REPO"
+        },
+        "mountPath": "/home/runner/_work",
+        "runAsUser": 1001,
+        "runAsGroup": 1001
+      },
+      "secretEnvNames": [
+        "GITHUB_PAT"
+      ]
+    }
+  ],
+  "images": {
+    "allowedRepositories": [
+      "node",
+      "python",
+      "ghcr.io/actions/actions-runner"
+    ]
+  },
   "databases": {
     "mysql": {
       "defaultImage": "mysql:latest",

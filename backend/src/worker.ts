@@ -1,14 +1,14 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import type { Connection, Database } from './db.ts'
-import { lockFileOperations, slots, type DatabaseSlot, type Operation, type Server } from './server-store.ts'
+import { lockFileOperations, slots, type Container, type DatabaseSlot, type Operation } from './container-store.ts'
 
 export interface Provisioner {
-  game(server: Server, running: boolean): Promise<void>
-  stop(server: Server): Promise<void>
-  database(server: Server, slot: DatabaseSlot, persistImage: (image: string) => Promise<void>): Promise<void>
-  delete(server: Server, databases: DatabaseSlot[]): Promise<void>
-  observe(server: Server): Promise<string>
+  container(container: Container, running: boolean, databases: DatabaseSlot[], persistImage: (image: string) => Promise<void>): Promise<void>
+  stop(container: Container): Promise<void>
+  database(container: Container, slot: DatabaseSlot, persistImage: (image: string) => Promise<void>): Promise<void>
+  delete(container: Container, databases: DatabaseSlot[]): Promise<void>
+  observe(container: Container): Promise<string>
 }
 
 export class OperationFailure extends Error {}
@@ -23,7 +23,7 @@ export async function runOperation(pool: Database, runtime: Provisioner) {
       ORDER BY created_at, id LIMIT 64
     `)
     for (const operation of rows) {
-      const lock = createHash('sha256').update('azisabacloud/worker/' + operation.server_id).digest('hex')
+      const lock = createHash('sha256').update('azisabacloud/worker/' + operation.container_id).digest('hex')
       const result = await db.query<{ locked: number }>(
         'SELECT GET_LOCK(?, 0) AS locked', [lock],
       )
@@ -34,8 +34,8 @@ export async function runOperation(pool: Database, runtime: Provisioner) {
         WHERE id = ? AND state IN ('pending', 'running')
       `, [operation.id])
       if (claimed.rowCount) {
-        const { rows: [server] } = await db.query<Server>('SELECT * FROM servers WHERE id = ?', [operation.server_id])
-        await execute(db, runtime, operation, server)
+        const { rows: [container] } = await db.query<Container>('SELECT * FROM containers WHERE id = ?', [operation.container_id])
+        await execute(db, runtime, operation, container)
         return true
       }
       await db.query('SELECT RELEASE_LOCK(?)', [locked])
@@ -57,48 +57,51 @@ export async function runOperation(pool: Database, runtime: Provisioner) {
   }
 }
 
-async function execute(connection: Connection, runtime: Provisioner, operation: Operation, server: Server) {
+async function execute(connection: Connection, runtime: Provisioner, operation: Operation, container: Container) {
   let observed: string | undefined
   let database: DatabaseSlot | undefined
   let failure: string | undefined
+  const persistImage = async (image: string) => {
+    await connection.query('UPDATE containers SET resolved_image = ? WHERE id = ?', [image, container.id])
+  }
   try {
-    const databases = await slots(connection, server.id)
+    const databases = await slots(connection, container.id)
     if (operation.kind === 'delete') {
       // Deletion is already committed. Wait for file requests that saw the previous state.
       await connection.begin()
       try {
-        await lockFileOperations(connection, server.id, true)
+        await lockFileOperations(connection, container.id, true)
         await connection.commit()
       } catch (error) {
         await connection.rollback()
         throw error
       }
-      await runtime.delete(server, databases)
+      await runtime.delete(container, databases)
     } else if (operation.kind === 'stop') {
-      await runtime.stop(server)
+      await runtime.stop(container)
       observed = 'stopped'
     } else if (operation.kind === 'restart') {
       // Persist the phase before starting so a replacement worker only resumes startup.
-      if (server.observed_state !== 'starting') {
-        await runtime.stop(server)
-        await connection.query("UPDATE servers SET observed_state = 'starting' WHERE id = ?", [server.id])
+      if (container.observed_state !== 'starting') {
+        await runtime.stop(container)
+        await connection.query("UPDATE containers SET observed_state = 'starting' WHERE id = ?", [container.id])
       }
-      await runtime.game({ ...server, observed_state: 'starting' }, true)
+      await runtime.container({ ...container, observed_state: 'starting' }, true, databases, persistImage)
       observed = 'running'
     } else if (operation.kind === 'start' || operation.kind === 'create') {
-      await runtime.game(server, operation.kind === 'start')
+      await runtime.container(container, operation.kind === 'start', databases, persistImage)
       observed = operation.kind === 'start' ? 'running' : 'stopped'
     }
     if (operation.kind === 'database' || operation.kind === 'create') {
       for (const slot of databases) {
         if (slot.state === 'ready' || (operation.slot && operation.slot !== slot.slot)) continue
         database = slot
-        await runtime.database(server, slot, async (image) => {
-          await connection.query('UPDATE database_slots SET resolved_image = ? WHERE server_id = ? AND slot = ?',
-            [image, server.id, slot.slot])
+        await runtime.database(container, slot, async (image) => {
+          await connection.query('UPDATE database_slots SET resolved_image = ? WHERE container_id = ? AND slot = ?',
+            [image, container.id, slot.slot])
         })
-        await connection.query("UPDATE database_slots SET state = 'ready' WHERE server_id = ? AND slot = ?",
-          [server.id, slot.slot])
+        await connection.query("UPDATE database_slots SET state = 'ready' WHERE container_id = ? AND slot = ?",
+          [container.id, slot.slot])
         database = undefined
       }
     }
@@ -110,17 +113,17 @@ async function execute(connection: Connection, runtime: Provisioner, operation: 
   try {
     const db = connection
     if (failure && database) {
-      await db.query("UPDATE database_slots SET state = 'error' WHERE server_id = ? AND slot = ?", [server.id, database.slot])
+      await db.query("UPDATE database_slots SET state = 'error' WHERE container_id = ? AND slot = ?", [container.id, database.slot])
     }
     if (failure && operation.kind === 'create') {
-      await db.query("UPDATE database_slots SET state = 'error' WHERE server_id = ? AND state = 'provisioning'", [server.id])
+      await db.query("UPDATE database_slots SET state = 'error' WHERE container_id = ? AND state = 'provisioning'", [container.id])
     }
     if (operation.kind === 'delete' && !failure) {
-      await db.query('UPDATE servers SET deleted_at = UTC_TIMESTAMP(6) WHERE id = ?', [server.id])
+      await db.query('UPDATE containers SET deleted_at = UTC_TIMESTAMP(6) WHERE id = ?', [container.id])
     } else if (operation.kind !== 'database') {
-      await db.query('UPDATE servers SET observed_state = ? WHERE id = ?', [observed ?? 'error', server.id])
+      await db.query('UPDATE containers SET observed_state = ? WHERE id = ?', [observed ?? 'error', container.id])
     }
-    await db.query('UPDATE operations SET state = ?, active_server = NULL, finished_at = UTC_TIMESTAMP(6), failure_reason = ? WHERE id = ?',
+    await db.query('UPDATE operations SET state = ?, active_container = NULL, finished_at = UTC_TIMESTAMP(6), failure_reason = ? WHERE id = ?',
       [failure ? 'failed' : 'succeeded', failure ?? null, operation.id])
     await connection.commit()
   } catch (error) {
@@ -130,35 +133,35 @@ async function execute(connection: Connection, runtime: Provisioner, operation: 
 }
 
 export async function reconcile(pool: Database, runtime: Provisioner) {
-  const { rows } = await pool.query<Server>(`
-    SELECT s.* FROM servers s WHERE deleted_at IS NULL AND desired_state <> 'deleting'
-    AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.server_id = s.id AND o.state IN ('pending', 'running'))
+  const { rows } = await pool.query<Container>(`
+    SELECT c.* FROM containers c WHERE deleted_at IS NULL AND desired_state <> 'deleting'
+    AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.container_id = c.id AND o.state IN ('pending', 'running'))
   `)
-  for (const server of rows) {
-    const state = await runtime.observe(server).catch(() => undefined)
-    if (!state || state === server.observed_state) continue
+  for (const container of rows) {
+    const state = await runtime.observe(container).catch(() => undefined)
+    if (!state || state === container.observed_state) continue
     await pool.query(`
-      UPDATE servers s SET observed_state = ?
+      UPDATE containers c SET observed_state = ?
       WHERE id = ? AND desired_state = ? AND observed_state = ?
-      AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.server_id = s.id AND o.state IN ('pending', 'running'))
-    `, [state, server.id, server.desired_state, server.observed_state])
+      AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.container_id = c.id AND o.state IN ('pending', 'running'))
+    `, [state, container.id, container.desired_state, container.observed_state])
   }
 }
 
-async function watchServers(pool: Database, runtime: Provisioner, signal: AbortSignal) {
+async function watchContainers(pool: Database, runtime: Provisioner, signal: AbortSignal) {
   while (!signal.aborted) {
     try {
       await reconcile(pool, runtime)
       await pool.query('DELETE FROM sessions WHERE expires_at <= UTC_TIMESTAMP(6) LIMIT 1000')
     } catch (e) {
-      console.error('Server observation failed', e)
+      console.error('Container observation failed', e)
     }
     await delay(15000, undefined, { signal }).catch(() => {})
   }
 }
 
 export async function work(pool: Database, runtime: Provisioner, signal: AbortSignal) {
-  const watcher = watchServers(pool, runtime, signal)
+  const watcher = watchContainers(pool, runtime, signal)
   while (!signal.aborted) {
     try {
       if (await runOperation(pool, runtime)) continue

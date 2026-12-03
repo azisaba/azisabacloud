@@ -1,41 +1,53 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Connection, Database, Query } from './db.ts'
-import type { Catalog } from './app.ts'
+import type { Engine, Plan } from './catalog.ts'
+import { defaultSpec, type ContainerSpec } from './container-spec.ts'
 import { ApiError } from './errors.ts'
 
-export type Engine = keyof Catalog['databases']
 export type Slot = 'sql' | 'redis'
 export type Kind = 'create' | 'start' | 'stop' | 'delete' | 'database' | 'restart'
-export type Permission = 'read' | 'manage' | 'logs' | 'files' | 'commands' | 'database_connection'
+export type Permission = 'read' | 'manage' | 'logs' | 'files' | 'console' | 'database_connection'
+export type Capability = 'logs' | 'files' | 'env' | 'secrets' | 'databases' | 'console' | 'velocity' | 'plugins'
+export const baseCapabilities: Capability[] = ['logs', 'files', 'env', 'secrets', 'databases']
 
-export interface Server {
+type Json<T> = string | T
+
+export interface Container {
   id: string
   owner_id: string
   name: string
-  minecraft_version: string
+  template: string | null
   namespace: string
   resource_name: string
-  velocity_name: string
+  storage_class: string
+  plan: Json<Plan>
+  spec: Json<Partial<ContainerSpec>>
+  template_config: Json<unknown> | null
+  resolved_image: string | null
   desired_state: 'stopped' | 'running' | 'deleting'
   observed_state: string
   deleted_at: Date | null
-  configuration: string | ServerConfiguration
 }
 
-export interface ServerConfiguration {
-  minecraft: Catalog['minecraftVersions'][number]
-  plan: Catalog['plans'][number]
-  storageClass: string
-  jvmOpts?: string
-  customServerJar?: string
+const json = <T>(value: Json<T>): T => typeof value === 'string' ? JSON.parse(value) as T : value
+
+export function containerPlan(container: Container) {
+  return json(container.plan)
 }
 
-export function serverConfiguration(server: Server): ServerConfiguration {
-  return typeof server.configuration === 'string' ? JSON.parse(server.configuration) as ServerConfiguration : server.configuration
+/** The stored spec merged over the defaults. */
+export function containerSpec(container: Container): ContainerSpec {
+  const stored = json(container.spec)
+  return { ...defaultSpec, ...stored, env: { ...stored.env } }
+}
+
+export function templateConfig<T>(container: Container): T | null {
+  return container.template_config === null ? null : json(container.template_config as Json<T>)
 }
 
 export interface Placement {
-  namespace: string
+  /** Namespace per security profile. */
+  namespaces: { restricted: string; minecraft: string }
   velocityPrefix: string
   storageClass: string
 }
@@ -57,7 +69,7 @@ export interface DatabaseSlot {
 
 export interface Operation {
   id: string
-  server_id: string
+  container_id: string
   kind: Kind
   slot: Slot | null
   state: string
@@ -97,29 +109,29 @@ export async function transaction<T>(pool: Database, work: (db: Connection) => P
 
 export async function lockFileOperations(db: Connection, id: string, exclusive = false) {
   const locking = exclusive ? ' FOR UPDATE' : ' LOCK IN SHARE MODE'
-  const { rowCount } = await db.query('SELECT server_id FROM server_file_operations WHERE server_id = ?' + locking, [id])
-  if (!rowCount) throw new Error('Missing server file operation lock')
+  const { rowCount } = await db.query('SELECT container_id FROM container_file_operations WHERE container_id = ?' + locking, [id])
+  if (!rowCount) throw new Error('Missing container file operation lock')
 }
 
 export async function authorize(db: Query, user: string, id: string, permission: Permission, lock = false, includeDeleted = false) {
-  const { rows: [server] } = await db.query<Server>(
-    'SELECT * FROM servers WHERE id = ?' + (lock ? ' FOR UPDATE' : ''), [checkId(id)],
+  const { rows: [container] } = await db.query<Container>(
+    'SELECT * FROM containers WHERE id = ?' + (lock ? ' FOR UPDATE' : ''), [checkId(id)],
   )
-  if (!server || (server.deleted_at && !includeDeleted)) {
-    throw new ApiError(404, 'not_found', 'Server not found')
+  if (!container || (container.deleted_at && !includeDeleted)) {
+    throw new ApiError(404, 'not_found', 'Container not found')
   }
-  if (server.owner_id !== user) {
+  if (container.owner_id !== user) {
     const grant = await db.query(
-      'SELECT 1 FROM server_permissions WHERE server_id = ? AND user_id = ? AND permission = ?',
-      [server.id, user, permission],
+      'SELECT 1 FROM container_permissions WHERE container_id = ? AND user_id = ? AND permission = ?',
+      [container.id, user, permission],
     )
-    if (!grant.rowCount) throw new ApiError(403, 'forbidden', 'Server permission required')
+    if (!grant.rowCount) throw new ApiError(403, 'forbidden', 'Container permission required')
   }
-  return server
+  return container
 }
 
 export async function slots(db: Query, id: string) {
-  const { rows } = await db.query<DatabaseSlot>('SELECT * FROM database_slots WHERE server_id = ?', [id])
+  const { rows } = await db.query<DatabaseSlot>('SELECT * FROM database_slots WHERE container_id = ?', [id])
   return rows
 }
 
@@ -130,19 +142,11 @@ export function publicSlots(rows: DatabaseSlot[]) {
   }))
 }
 
-export function publicServer(server: Server, databases: DatabaseSlot[]) {
-  return {
-    id: server.id, name: server.name, minecraftVersion: server.minecraft_version,
-    desiredState: server.desired_state, observedState: server.observed_state,
-    velocityName: server.velocity_name, databases: publicSlots(databases),
-  }
-}
-
-export async function enqueue(db: Connection, user: string, server: string, kind: Kind, slot?: Slot) {
+export async function enqueue(db: Connection, user: string, container: string, kind: Kind, slot?: Slot) {
   const id = randomUUID()
   await db.query(
-    'INSERT INTO operations (id, server_id, user_id, kind, slot, active_server) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, server, user, kind, slot ?? null, server],
+    'INSERT INTO operations (id, container_id, user_id, kind, slot, active_container) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, container, user, kind, slot ?? null, container],
   )
   return id
 }
@@ -167,10 +171,10 @@ export async function idempotent(
   return id
 }
 
-export async function ensureIdle(db: Connection, server: Server, kind: Kind | 'settings') {
-  if (server.desired_state === 'deleting' && kind !== 'delete') throw conflict('Server is being deleted')
+export async function ensureIdle(db: Connection, container: Container, kind: Kind | 'settings') {
+  if (container.desired_state === 'deleting' && kind !== 'delete') throw conflict('Container is being deleted')
   const active = await db.query(
-    "SELECT 1 FROM operations WHERE server_id = ? AND state IN ('pending', 'running')", [server.id],
+    "SELECT 1 FROM operations WHERE container_id = ? AND state IN ('pending', 'running')", [container.id],
   )
   if (active.rowCount) throw conflict('Another operation is in progress')
 }
@@ -184,11 +188,11 @@ export async function optIn(
       || (input.image !== undefined && existing.requested_image !== input.image)) {
       throw conflict('Database slot is already enabled')
     }
-    await db.query("UPDATE database_slots SET state = 'provisioning' WHERE server_id = ? AND slot = ?", [id, slot])
+    await db.query("UPDATE database_slots SET state = 'provisioning' WHERE container_id = ? AND slot = ?", [id, slot])
     return
   }
   await db.query(`
-    INSERT INTO database_slots (server_id, slot, engine, requested_image, state, storage_class, storage_size)
+    INSERT INTO database_slots (container_id, slot, engine, requested_image, state, storage_class, storage_size)
     VALUES (?, ?, ?, ?, 'provisioning', ?, ?)
   `, [id, slot, input.engine, resolveImage(), storage?.dbStorageClass ?? null, storage?.dbStorage ?? null])
 }

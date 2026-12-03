@@ -1,12 +1,12 @@
 import { request } from './api'
 
 export async function readLogs(
-  serverId: string,
+  containerId: string,
   signal: AbortSignal,
   onOpen: () => void,
   onLines: (lines: Array<string>) => void | Promise<void>,
 ) {
-  const response = await request(`/servers/${serverId}/logs`, { signal })
+  const response = await request(`/containers/${containerId}/logs`, { signal })
   if (
     !response.body ||
     !response.headers.get('Content-Type')?.startsWith('text/event-stream')

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
-import type { Catalog } from './app.ts'
-import type { NetworkPeer, RuntimeConfig } from './provisioner.ts'
-import type { Placement } from './server-store.ts'
+import { allowedImage, repositoryPattern, type Catalog } from './catalog.ts'
+import { defaultSpec, mergeSpec, validEnvName } from './container-spec.ts'
+import type { Placement } from './container-store.ts'
+import type { NetworkPeer, RuntimeConfig } from './render.ts'
+import { driverFor } from './templates/index.ts'
 
 export function required(name: string): string {
   const value = process.env[name]?.trim()
@@ -37,11 +39,15 @@ function peer(value: unknown): NetworkPeer {
 export function clusterConfig(): { placement: Placement; runtime: RuntimeConfig; domain: string } {
   const domain = process.env.CLUSTER_DOMAIN ?? 'cluster.local'
   const placement: Placement = {
-    namespace: process.env.MINECRAFT_NAMESPACE ?? 'minecraft-azisabacloud',
-    storageClass: process.env.MINECRAFT_STORAGE_CLASS ?? 'nfs-client',
+    namespaces: {
+      restricted: process.env.CONTAINER_NAMESPACE ?? 'containers-azisabacloud',
+      minecraft: process.env.MINECRAFT_NAMESPACE ?? 'minecraft-azisabacloud',
+    },
+    storageClass: process.env.CONTAINER_STORAGE_CLASS ?? 'nfs-client',
     velocityPrefix: process.env.VELOCITY_NAME_PREFIX ?? 'azcloud-',
   }
-  if (!label.test(placement.namespace) || !domainName(domain) || !domainName(placement.storageClass)
+  if (!Object.values(placement.namespaces).every((namespace) => label.test(namespace))
+    || !domainName(domain) || !domainName(placement.storageClass)
     || !/^[a-z0-9][a-z0-9_-]{0,26}$/.test(placement.velocityPrefix)) {
     throw new Error('Invalid Kubernetes placement or Velocity name prefix')
   }
@@ -88,10 +94,14 @@ export function loadCatalog(): Catalog {
   return validateCatalog(JSON.parse(readFileSync(required('CATALOG_FILE'), 'utf8')) as Catalog)
 }
 
+function text(value: unknown, max: number) {
+  return typeof value === 'string' && value.length <= max && !/[\x00-\x1f\x7f]/.test(value)
+}
+
 export function validateCatalog(catalog: Catalog): Catalog {
   const legacy = new Set(['1.12.2', '1.13.2', '1.14.4', '1.15.2', '1.16.5', '1.17.1', '1.18.2', '1.19.4', '1.20.6', '1.21.11'])
   const series = new Set<string>()
-  for (const entry of catalog.minecraftVersions) {
+  for (const entry of catalog.minecraft?.versions ?? []) {
     const family = entry.version.split('.').slice(0, 2).join('.')
     if ((!legacy.has(entry.version) && !/^(?:2[6-9]|[3-9][0-9]|[1-9][0-9]{2,})\.\d+(\.\d+)?$/.test(entry.version))
       || (entry.paperDownloadUrl !== undefined && !validPaperDownloadUrl(entry.paperDownloadUrl))
@@ -110,19 +120,46 @@ export function validateCatalog(catalog: Catalog): Catalog {
     }
     ids.add(plan.id)
   }
+  const repositories = catalog.images?.allowedRepositories ?? []
+  if (!Array.isArray(repositories) || !repositories.every((v) => typeof v === 'string' && v.length <= 255 && repositoryPattern.test(v))) {
+    throw new Error('Invalid container image repositories')
+  }
+  const presetIds = new Set<string>()
+  const presets = (catalog.presets ?? []).map((preset) => {
+    if (typeof preset.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(preset.id) || preset.id === 'custom'
+      || driverFor(preset.id) || presetIds.has(preset.id) || !text(preset.label, 100) || !text(preset.description ?? '', 1000)) {
+      throw new Error('Invalid preset entry')
+    }
+    presetIds.add(preset.id)
+    try {
+      mergeSpec(defaultSpec, preset.spec, { locked: [], reservedEnv: () => false, allowedRepositories: repositories })
+    } catch (error) {
+      throw new Error(`Invalid spec in preset ${preset.id}: ${(error as Error).message}`)
+    }
+    const secrets = preset.secretEnvNames ?? []
+    if (!Array.isArray(secrets) || secrets.length > 100 || new Set(secrets).size !== secrets.length
+      || !secrets.every((name) => typeof name === 'string' && validEnvName(name, () => false))) {
+      throw new Error(`Invalid secretEnvNames in preset ${preset.id}`)
+    }
+    return { id: preset.id, label: preset.label, description: preset.description ?? '', spec: preset.spec, secretEnvNames: secrets }
+  })
   for (const engine of ['mysql', 'mariadb', 'redis'] as const) {
     const rule = catalog.databases[engine]
     if (!Array.isArray(rule.allowedRepositories) || !rule.allowedRepositories.length
-      || !rule.allowedRepositories.every((v) => typeof v === 'string' && v.length <= 255
-        && /^(?:[a-z0-9.-]+(?::\d+)?\/)?[a-z0-9][a-z0-9._/-]*$/.test(v))
-      || !rule.allowedRepositories.some((repo) => rule.defaultImage === repo + ':latest'
-        || (rule.defaultImage.startsWith(repo) && /^(?::[\w][\w.-]{0,127}|@sha256:[a-f0-9]{64})$/.test(rule.defaultImage.slice(repo.length))))) {
+      || !rule.allowedRepositories.every((v) => typeof v === 'string' && v.length <= 255 && repositoryPattern.test(v))
+      || !(rule.allowedRepositories.some((repo) => rule.defaultImage === repo + ':latest')
+        || allowedImage(rule.defaultImage, rule.allowedRepositories))) {
       throw new Error('Invalid database catalog entry')
     }
   }
   return {
-    minecraftVersions: catalog.minecraftVersions.map(({ version, imageTag, paperBuild, paperDownloadUrl }) => ({ version, imageTag, paperBuild, paperDownloadUrl })),
     plans: catalog.plans.map(({ id, cpu, memory, storage }) => ({ id, cpu, memory, storage })),
+    minecraft: {
+      versions: (catalog.minecraft?.versions ?? []).map(({ version, imageTag, paperBuild, paperDownloadUrl }) =>
+        ({ version, imageTag, paperBuild, paperDownloadUrl })),
+    },
+    presets,
+    images: { allowedRepositories: repositories },
     databases: Object.fromEntries((['mysql', 'mariadb', 'redis'] as const).map((engine) => {
       const { defaultImage, allowedRepositories } = catalog.databases[engine]
       return [engine, { defaultImage, allowedRepositories }]

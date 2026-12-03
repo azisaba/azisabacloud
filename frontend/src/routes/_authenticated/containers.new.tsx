@@ -2,7 +2,14 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { api, errorMessage } from '#/lib/api'
-import type { Catalog, DatabaseSelection, DatabaseSlot } from '#/lib/api'
+import type {
+  Catalog,
+  ContainerSpec,
+  DatabaseSelection,
+  DatabaseSlot,
+  SpecField,
+  Template,
+} from '#/lib/api'
 import { Button } from '#/components/ui/button'
 import { Input } from '#/components/ui/input'
 import {
@@ -10,31 +17,56 @@ import {
   databaseInput,
   selectClass,
 } from '#/components/database-fields'
+import { SpecFields, fromDraft, toDraft } from '#/components/container-spec'
+import type { SpecDraft } from '#/components/container-spec'
+import {
+  MinecraftFields,
+  emptyMinecraftDraft,
+  minecraftError,
+} from '#/components/templates/minecraft'
+import type { MinecraftDraft } from '#/components/templates/minecraft'
 import { useOperations } from '#/components/operations'
 import { useIdempotentPost } from '#/hooks/use-idempotent-post'
 
-export const Route = createFileRoute('/_authenticated/servers/new')({
+export const Route = createFileRoute('/_authenticated/containers/new')({
   loader: ({ abortController }) =>
     api<Catalog>('/catalog', { signal: abortController.signal }),
-  component: NewServer,
+  component: NewContainer,
 })
 
-function NewServer() {
+const custom = ''
+
+function initialDraft(template: Template | undefined): SpecDraft {
+  return toDraft(template?.kind === 'preset' ? template.spec : {})
+}
+
+function NewContainer() {
   const catalog = Route.useLoaderData()
   const { track } = useOperations()
   const navigate = useNavigate()
   const post = useIdempotentPost()
   const [name, setName] = useState('')
-  const [version, setVersion] = useState('')
+  const [templateId, setTemplateId] = useState(custom)
   const [planId, setPlanId] = useState('')
-  const [jvmOpts, setJvmOpts] = useState('')
-  const [customServerJar, setCustomServerJar] = useState('')
+  const [draft, setDraft] = useState<SpecDraft>(() => initialDraft(undefined))
+  const [minecraft, setMinecraft] =
+    useState<MinecraftDraft>(emptyMinecraftDraft)
   const [databases, setDatabases] = useState<
     Partial<Record<DatabaseSlot, DatabaseSelection>>
   >({})
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState('')
-  const empty = !catalog.minecraftVersions.length || !catalog.plans.length
+  const template = catalog.templates.find((item) => item.id === templateId)
+  const locked: Array<SpecField> =
+    template?.kind === 'managed' ? template.lockedSpec : []
+  const empty = !catalog.plans.length
+
+  function chooseTemplate(id: string) {
+    setTemplateId(id)
+    setDraft(initialDraft(catalog.templates.find((item) => item.id === id)))
+    setMinecraft(emptyMinecraftDraft)
+    setFailure('')
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -53,6 +85,20 @@ function NewServer() {
       )
       return
     }
+    let spec: Partial<ContainerSpec>
+    try {
+      spec = fromDraft(draft, locked, catalog.images.allowedRepositories)
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error))
+      return
+    }
+    if (template?.id === 'minecraft') {
+      const error = minecraftError(minecraft)
+      if (error) {
+        setFailure(error)
+        return
+      }
+    }
     const selected: Partial<Record<DatabaseSlot, DatabaseSelection>> = {}
     for (const slot of ['sql', 'redis'] as const) {
       const config = databases[slot]
@@ -66,18 +112,28 @@ function NewServer() {
     }
     setSaving(true)
     try {
-      const { operationId } = await post('/servers', {
+      const { operationId } = await post('/containers', {
         name: trimmed,
-        minecraftVersion: version,
         planId,
-        ...(customServerJar.trim()
-          ? { customServerJar: customServerJar.trim() }
+        ...(template ? { template: template.id } : {}),
+        ...(Object.keys(spec).length ? { spec } : {}),
+        ...(template?.id === 'minecraft'
+          ? {
+              templateConfig: {
+                version: minecraft.version,
+                ...(minecraft.jvmOpts.trim()
+                  ? { jvmOpts: minecraft.jvmOpts.trim() }
+                  : {}),
+                ...(minecraft.customServerJar.trim()
+                  ? { customServerJar: minecraft.customServerJar.trim() }
+                  : {}),
+              },
+            }
           : {}),
-        ...(jvmOpts.trim() ? { jvmOpts: jvmOpts.trim() } : {}),
         ...(Object.keys(selected).length ? { databases: selected } : {}),
       })
       track({ id: operationId, kind: 'create', name: trimmed })
-      await navigate({ to: '/servers' })
+      await navigate({ to: '/containers' })
     } catch (error) {
       setFailure(errorMessage(error))
       setSaving(false)
@@ -86,12 +142,32 @@ function NewServer() {
 
   return (
     <section className="max-w-2xl space-y-4">
-      <h1 className="text-2xl font-semibold">サーバーを作成</h1>
+      <h1 className="text-2xl font-semibold">コンテナを作成</h1>
       <form
         onSubmit={(event) => void submit(event)}
         className="space-y-4 rounded-lg border p-4 sm:p-6"
       >
         <fieldset disabled={saving} className="space-y-4">
+          <label className="block space-y-1 text-sm">
+            <span>テンプレート</span>
+            <select
+              className={selectClass}
+              value={templateId}
+              onChange={(event) => chooseTemplate(event.target.value)}
+            >
+              <option value={custom}>カスタム（イメージを指定）</option>
+              {catalog.templates.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <span className="block text-muted-foreground">
+              {template
+                ? template.description
+                : '許可リポジトリのイメージを自由に指定してコンテナを作ります。'}
+            </span>
+          </label>
           <label className="block space-y-1 text-sm">
             <span>表示名</span>
             <Input
@@ -100,20 +176,6 @@ function NewServer() {
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span>Minecraft バージョン</span>
-            <select
-              required
-              className={selectClass}
-              value={version}
-              onChange={(event) => setVersion(event.target.value)}
-            >
-              <option value="">選択してください</option>
-              {catalog.minecraftVersions.map((item) => (
-                <option key={item.version}>{item.version}</option>
-              ))}
-            </select>
           </label>
           <label className="block space-y-1 text-sm">
             <span>プラン</span>
@@ -132,33 +194,32 @@ function NewServer() {
               ))}
             </select>
           </label>
-          <label className="block space-y-1 text-sm">
-            <span>カスタムサーバー JAR の絶対パス（任意）</span>
-            <Input
-              maxLength={1024}
-              placeholder="/data/server.jar"
-              value={customServerJar}
-              onChange={(event) => setCustomServerJar(event.target.value)}
+          {template?.kind === 'managed' && (
+            <MinecraftFields
+              draft={minecraft}
+              versions={template.minecraft.versions}
+              onChange={setMinecraft}
             />
-            <span className="block text-muted-foreground">
-              /data/ から始まる絶対パスを指定してください。
-              初回起動前に指定のパスへ JAR
-              をアップロードしてください。空欄の場合は Paper を使用します。
-            </span>
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span>JVM_OPTS（任意）</span>
-            <Input
-              maxLength={4096}
-              value={jvmOpts}
-              onChange={(event) => setJvmOpts(event.target.value)}
-              placeholder="-XX:+UseG1GC"
-            />
-            <span className="block text-muted-foreground">
-              作成するサーバーの JVM
-              引数を1行で指定します。空欄の場合は既定の設定を使います。
-            </span>
-          </label>
+          )}
+          <SpecFields
+            draft={draft}
+            locked={locked}
+            allowedRepositories={catalog.images.allowedRepositories}
+            onChange={setDraft}
+          />
+          {template?.kind === 'preset' &&
+            template.secretEnvNames.length > 0 && (
+              <p className="rounded-md bg-muted p-3 text-sm">
+                作成後、起動する前に「設定」タブで秘密 env{' '}
+                {template.secretEnvNames.map((secret, index) => (
+                  <span key={secret}>
+                    {index > 0 && '、'}
+                    <code>{secret}</code>
+                  </span>
+                ))}{' '}
+                を設定してください。
+              </p>
+            )}
           {(['sql', 'redis'] as const).map((slot) => {
             const selection = databases[slot]
             return (
@@ -192,11 +253,7 @@ function NewServer() {
               </section>
             )
           })}
-          {empty && (
-            <p role="status">
-              現在選択できる Minecraft バージョンまたはプランがありません。
-            </p>
-          )}
+          {empty && <p role="status">現在選択できるプランがありません。</p>}
           {failure && (
             <p className="text-sm text-destructive" role="alert">
               {failure}
